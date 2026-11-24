@@ -1,0 +1,125 @@
+# 在 OpenTelemetry Demo 上叠加 Prometheus + Alertmanager + Loki。
+#
+# 用法（推荐用 deploy/otel-demo/up.sh 自动设置 RECORDING_DIR）：
+#   cd "$HOME/opentelemetry-demo"
+#   RECORDING_DIR="<repo>/deploy/otel-demo" \
+#   POSTGRES_IMAGE=postgres:18.6 \
+#   docker compose -f compose.yaml -f "<repo>/deploy/otel-demo/compose.recording.yaml" up -d
+#
+# 只启动核心 Demo（compose.yaml），不加载 compose.full.yaml / compose.observability.yaml：
+# - 不需要 Kafka / Grafana / OpenSearch / Jaeger；
+# - 保留 Prometheus（OTLP receiver）、Alertmanager、Loki 三个录制所需组件。
+services:
+  otel-collector:
+    # 基础 config 之后追加录制层；数组会被替换而非追加，详见 otelcol-config-recording.yml。
+    command:
+      - "--config=/etc/otelcol-config.yml"
+      - "--config=/etc/otelcol-config-recording.yml"
+      - "--feature-gates=service.profilesSupport"
+    volumes:
+      - "${RECORDING_DIR}/otelcol-config-recording.yml:/etc/otelcol-config-recording.yml:ro"
+    depends_on:
+      prometheus:
+        condition: service_started
+      loki:
+        condition: service_started
+
+  prometheus:
+    image: ${PROMETHEUS_MIRROR_IMAGE:-prom/prometheus:v3.5.0}
+    container_name: prometheus
+    restart: unless-stopped
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+      - "--storage.tsdb.retention.time=7d"
+      - "--web.enable-lifecycle"
+      - "--web.enable-otlp-receiver"
+    volumes:
+      - "${RECORDING_DIR}/prometheus.yml:/etc/prometheus/prometheus.yml:ro"
+      - "${RECORDING_DIR}/alerting-rules.yml:/etc/prometheus/alerting-rules.yml:ro"
+      - prometheus-data:/prometheus
+    ports:
+      - "9090:9090"
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "5m"
+        max-file: "2"
+
+  alertmanager:
+    image: ${ALERTMANAGER_MIRROR_IMAGE:-prom/alertmanager:latest}
+    container_name: alertmanager
+    restart: unless-stopped
+    command:
+      - "--config.file=/etc/alertmanager/alertmanager.yml"
+      - "--storage.path=/alertmanager"
+    volumes:
+      - "${RECORDING_DIR}/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro"
+      - alertmanager-data:/alertmanager
+    ports:
+      - "9093:9093"
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "5m"
+        max-file: "2"
+
+  promtail:
+    image: ${PROMTAIL_IMAGE:-grafana/promtail:3.5.0}
+    container_name: promtail
+    restart: unless-stopped
+    command:
+      - "-config.file=/etc/promtail/config.yml"
+    volumes:
+      - "${RECORDING_DIR}/promtail-config.yml:/etc/promtail/config.yml:ro"
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
+    ports:
+      - "9080:9080"
+    depends_on:
+      loki:
+        condition: service_started
+    deploy:
+      resources:
+        limits:
+          memory: 192M
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "5m"
+        max-file: "2"
+
+  loki:
+    image: ${LOKI_MIRROR_IMAGE:-grafana/loki:3.5.0}
+    container_name: loki
+    restart: unless-stopped
+    command:
+      - "-config.file=/etc/loki/config.yml"
+    volumes:
+      - "${RECORDING_DIR}/loki-config.yaml:/etc/loki/config.yml:ro"
+      - "${RECORDING_DIR}/loki-rules:/etc/loki/rules:ro"
+      - loki-data:/loki
+    ports:
+      - "3100:3100"
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "5m"
+        max-file: "2"
+
+volumes:
+  prometheus-data:
+  alertmanager-data:
+  loki-data:

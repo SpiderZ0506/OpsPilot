@@ -1,0 +1,219 @@
+# Redis 缓存命中率下降处理方案
+
+> **文档元数据（合成演示语料）**
+> - doc_id: sop-redis-cache-hit-drop
+> - source: synthetic-demo（参考公开 SRE 实践整理）
+> - version: 1.0
+> - updated_at: 2026-10-26
+> - applies_to: 使用 Redis 作为缓存的在线服务（cache-aside / read-through）
+> - owner: demo-ops
+> - status: synthetic
+
+## 1. 告警定义
+
+- **告警名**：`CacheHitRateDrop`（演示用自定义告警）
+- **级别**：警告
+- **典型触发条件**：缓存命中率持续 5 分钟低于基线（例如从 95% 降到 80% 以下），或 miss 比例显著上升
+- **典型日志/异常**：
+  - `Redis cache miss ratio increased`
+  - 数据库 QPS 激增
+  - 接口 P99 上升
+  - Redis `evicted_keys` / `expired_keys` 异常增长
+- **阈值说明**：命中率基线因业务而异，应按 key 维度、接口维度分别设阈值。
+
+## 2. 影响面
+
+缓存命中率下降会导致：
+
+- 请求穿透到数据库，数据库 QPS、CPU、IO 上升；
+- 接口延迟上升，连接池等待；
+- 数据库连接池耗尽，引发 5xx；
+- 缓存雪崩/击穿时可能直接演变为服务不可用；
+- 热点 key 失效会造成单点压力。
+
+## 3. 排查步骤
+
+### 3.1 确认命中率与关键指标
+
+```bash
+redis-cli INFO stats | grep -E "keyspace_hits|keyspace_misses"
+redis-cli INFO memory | grep -E "used_memory|maxmemory|evicted_keys|expired_keys|mem_fragmentation_ratio"
+redis-cli INFO clients | grep -E "connected_clients|blocked_clients"
+redis-cli INFO commandstats | head -30
+```
+
+计算命中率：
+
+```text
+hit_rate = keyspace_hits / (keyspace_hits + keyspace_misses)
+```
+
+同时看：
+
+- `evicted_keys` 是否快速增长（内存不足触发淘汰）；
+- `expired_keys` 是否集中增长（大量 key 同时过期）；
+- `mem_fragmentation_ratio` 是否异常（内存碎片）；
+- Redis CPU、延迟、连接数是否正常。
+
+### 3.2 检查 TTL 与过期策略
+
+- 是否大量 key 使用相同 TTL，导致同一时间集中过期；
+- 是否有 key 没有设置 TTL，长期占用内存；
+- 业务发布后是否改变了 key 的命名/版本；
+- 是否在低峰期做了批量刷新，导致缓存同时失效。
+
+排查时使用 `SCAN` 抽样，不要在生产执行 `KEYS *`：
+
+```bash
+redis-cli --scan --pattern "order:*" | head -20
+redis-cli TTL "order:123"
+```
+
+### 3.3 检查内存与淘汰策略
+
+- `maxmemory` 是否设置；
+- `maxmemory-policy` 是 `noeviction`、`allkeys-lru` 还是 `volatile-lru`；
+- 是否存在大 key（单个 value 几 MB、集合元素过多）；
+- 是否有大量小 key 导致内存碎片；
+- 主机内存是否被其他进程挤占。
+
+```bash
+redis-cli --bigkeys
+redis-cli MEMORY USAGE "order:123"
+```
+
+### 3.4 检查访问模式
+
+- 是否出现新的热点 key；
+- 是否有大量查询不存在的数据（缓存穿透）；
+- 热点 key 过期后是否大量请求同时回源（缓存击穿）；
+- 是否因为发布导致 key 前缀/序列化格式变化；
+- 是否有爬虫、异常流量、批量任务。
+
+### 3.5 检查 Redis 自身健康
+
+- 主从复制是否正常、是否发生切换；
+- 是否刚重启或扩容，缓存尚未预热；
+- 持久化 fork 是否造成延迟抖动；
+- 慢查询日志 `SLOWLOG GET`；
+- 网络 RTT、连接数、TIME_WAIT。
+
+### 3.6 检查应用侧缓存逻辑
+
+- cache-aside 的读写顺序是否正确；
+- 更新数据库后是否删除/更新缓存；
+- 是否对空结果做了缓存；
+- 是否在缓存失效时加了互斥锁或逻辑过期；
+- 序列化/反序列化是否失败导致“假 miss”。
+
+## 4. 常见原因与处置
+
+### 4.1 大量 key 同时过期（缓存雪崩）
+
+**特征**：`expired_keys` 在某一时间点集中增长；数据库 QPS 瞬间飙升；命中率断崖式下降。
+
+**处置**：
+
+1. TTL 加随机抖动，避免同一时刻过期；
+2. 热点数据提前预热；
+3. 多级缓存（本地缓存 + Redis）；
+4. 数据库侧限流、降级，防止被打垮；
+5. 对核心接口设置兜底缓存。
+
+### 4.2 内存不足触发淘汰
+
+**特征**：`evicted_keys` 持续增长；`used_memory` 接近 `maxmemory`；命中率下降但 key 并未过期。
+
+**处置**：
+
+1. 评估扩容 Redis 内存；
+2. 选择合理的淘汰策略（LRU/LFU）；
+3. 清理大 key、无用 key；
+4. 拆分热点数据到独立实例；
+5. 不要简单把所有 key 的 TTL 调长，会加剧内存压力。
+
+### 4.3 缓存穿透
+
+**特征**：大量请求查询不存在的 key；`keyspace_misses` 高但数据库也查不到；可能有恶意请求。
+
+**处置**：
+
+1. 对空结果做短 TTL 缓存（如 30~60 秒）；
+2. 使用布隆过滤器拦截不存在的 key；
+3. 参数校验、限流、防爬；
+4. 记录并分析异常查询模式。
+
+### 4.4 热点 key 失效（缓存击穿）
+
+**特征**：某个热点 key 过期瞬间，大量请求同时回源；数据库出现尖峰；单个 key 的 miss 激增。
+
+**处置**：
+
+1. 热点 key 不设过期，或使用逻辑过期；
+2. 回源时加互斥锁，只放一个请求到数据库；
+3. 提前预热、异步刷新；
+4. 热点数据拆分或本地缓存。
+
+### 4.5 key 命名/序列化变更
+
+**特征**：发布后命中率突然下降；新旧 key 前缀不一致；反序列化失败被当作 miss。
+
+**处置**：
+
+1. 发布时采用双写/双读过渡；
+2. 统一 key 规范和序列化版本；
+3. 旧 key 设置过期时间，逐步淘汰；
+4. 回滚时确认新旧 key 都能读取。
+
+### 4.6 Redis 重启、切换或扩容
+
+**特征**：Redis 刚重启/主从切换；缓存为空；数据库压力骤增。
+
+**处置**：
+
+1. 重启前评估缓存预热方案；
+2. 预热核心 key 后再放流量；
+3. 数据库限流、降级；
+4. 使用持久化 + 主从降低冷启动影响。
+
+## 5. 止损与根因修复
+
+| 阶段 | 动作 | 注意事项 |
+|---|---|---|
+| 立即止损 | 预热缓存、限流、数据库降级、回滚 key 变更 | 避免预热把数据库打垮 |
+| 快速定位 | 命中率、evicted/expired、慢查询、大 key | 用 SCAN，不要用 KEYS |
+| 根因修复 | TTL 抖动、内存扩容、防穿透/击穿、key 规范 | 修复后压测 |
+| 预防 | 命中率告警、容量规划、缓存演练 | 区分雪崩/击穿/穿透 |
+
+## 6. 验证与恢复标准
+
+- 命中率回到基线范围；
+- 数据库 QPS、CPU、连接数回到正常；
+- 接口 P99 恢复；
+- `evicted_keys`、`expired_keys` 不再异常增长；
+- Redis 内存、连接数、延迟稳定；
+- 观察至少 30 分钟，确认没有再次下跌。
+
+## 7. 高危操作与注意事项
+
+- **不要**在生产执行 `FLUSHALL` / `FLUSHDB`，会瞬间清空缓存并打垮数据库。
+- **不要**为了提升命中率把所有 key 的 TTL 设得很长，会引发内存淘汰和脏数据。
+- **不要**在未评估主机内存的情况下直接调大 `maxmemory`。
+- **不要**在缓存为空时一次性全量预热，可能造成数据库尖峰；要分批、限速。
+- **不要**用 `KEYS *` 扫描生产实例，使用 `SCAN`。
+- 缓存中不要存放敏感信息；注意脱敏和访问控制。
+
+## 8. 相关告警
+
+- `SlowResponse`：响应时间过长
+- `DatabaseSlowQuery`：数据库慢查询
+- `HighCPUUsage`：CPU 使用率过高
+- `ServiceUnavailable`：服务不可用
+- `RedisMemoryHigh`：Redis 内存使用率过高
+
+## 9. 参考依据
+
+- Redis 官方文档：keyspace、过期、淘汰策略、`INFO`、`SCAN`、`SLOWLOG`
+- Redis 官方文档：内存优化与大 key 治理
+- 缓存模式：cache-aside、read-through、write-through
+- 缓存三大问题：穿透、击穿、雪崩

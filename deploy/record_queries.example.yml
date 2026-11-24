@@ -1,0 +1,17 @@
+# scripts/record_incident.py 的 PromQL 模板。
+# {{service}} 会替换成后端服务名（可配合 --service-map 做映射）。
+# 不同监控栈指标名/标签不同，接入前先在 Prometheus 里确认。
+
+metrics:
+  cpu_usage: 'avg(rate(container_cpu_usage_seconds_total{service_name="{{service}}"}[5m])) * 100'
+  memory_usage: 'avg(container_memory_working_set_bytes{service_name="{{service}}"}) / avg(container_spec_memory_limit_bytes{service_name="{{service}}"}) * 100'
+  qps: 'sum(rate(http_server_request_duration_seconds_count{service_name="{{service}}"}[5m]))'
+  rt: 'histogram_quantile(0.95, sum(rate(http_server_request_duration_seconds_bucket{service_name="{{service}}"}[5m])) by (le)) * 1000'
+  error_rate: 'sum(rate(http_server_request_duration_seconds_count{service_name="{{service}}",http_response_status_code=~"5.."}[5m])) / sum(rate(http_server_request_duration_seconds_count{service_name="{{service}}"}[5m])) * 100'
+
+metric_units:
+  cpu_usage: "%"
+  memory_usage: "%"
+  qps: "req/s"
+  rt: "ms"
+  error_rate: "%"

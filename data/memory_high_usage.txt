@@ -1,0 +1,195 @@
+# 内存使用率过高告警处理方案
+
+> **文档元数据（合成演示语料）**
+> - doc_id: sop-memory-high-usage
+> - source: synthetic-demo（参考公开 SRE 实践整理）
+> - version: 1.1
+> - updated_at: 2026-10-26
+> - applies_to: 通用 Linux 主机 / 容器化 Java 服务（其他语言可参考排查思路）
+> - owner: demo-ops
+> - status: synthetic
+
+## 1. 告警定义
+
+- **告警名**：`HighMemoryUsage`
+- **级别**：严重
+- **典型触发条件**：内存使用率持续 5 分钟超过 85%，或容器 working set 接近 limit
+- **补充判据**：频繁 Full GC、swap 使用上升、Pod 出现 `OOMKilled`、进程 RSS 持续增长
+- **阈值说明**：85% 只是演示阈值。生产应按服务基线、堆外内存、页缓存和容器 limit 综合设定。
+
+## 2. 影响面
+
+内存持续过高会导致：
+
+- GC 频率和停顿时间上升，接口 P99 变慢；
+- 触发 OOM，进程被内核或容器运行时杀死；
+- Pod 反复重启，服务容量下降；
+- 使用 swap 后性能急剧下降；
+- 严重时引发服务不可用和级联故障。
+
+## 3. 排查步骤
+
+### 3.1 确认是主机、容器还是进程
+
+```bash
+free -m
+ps -eo pid,ppid,rss,vsz,pmem,args --sort=-rss | head -20
+kubectl top pod -n <namespace>
+kubectl describe pod <pod> -n <namespace>   # 查看 OOMKilled / exit code 137
+dmesg | grep -i -E "oom|killed process"
+```
+
+- 主机内存高：可能是页缓存、其他进程或容器总体占用；
+- 容器内存高：看 working set 与 limit；
+- 进程 RSS 高：继续看堆、堆外、线程栈和 mmap。
+
+### 3.2 区分内存构成
+
+- 页缓存（page cache）：可回收，通常不是故障根因；
+- 匿名内存 / 堆内存：应用实际占用；
+- 堆外内存：Netty direct buffer、JNI、压缩/加密库；
+- 线程栈：线程数过多时也会占用可观内存；
+- 共享内存、mmap 文件。
+
+### 3.3 JVM 侧排查
+
+```bash
+jcmd <pid> GC.heap_info
+jstat -gcutil <pid> 1000
+jcmd <pid> VM.flags
+```
+
+- 看 Eden/Old 区使用率、Full GC 次数和停顿时间；
+- 看 `-Xmx`、`-Xms`、Metaspace、DirectMemory 配置；
+- 需要堆转储时：
+
+```bash
+jmap -dump:live,format=b,file=/tmp/heap.hprof <pid>
+```
+
+注意：堆转储会触发 STW，且文件可能很大，必须确认磁盘空间和维护窗口。
+
+**JDK 9+ 注意**：`jmap -heap` 已被移除，使用 `jcmd <pid> GC.heap_info` 替代。
+
+### 3.4 分析堆转储
+
+- 使用 MAT、VisualVM 或 JProfiler 打开 `.hprof`；
+- 看 Dominator Tree、Leak Suspects、大对象和集合；
+- 对比多个时间点的堆快照，判断是泄漏还是正常缓存。
+
+### 3.5 关联变更与流量
+
+- 最近是否发布、调整 JVM 参数、修改缓存配置；
+- 是否有批量导入、大文件处理、报表导出；
+- 流量是否突增；
+- 是否有新的定时任务或消息积压。
+
+## 4. 常见原因与处置
+
+### 4.1 内存泄漏
+
+**特征**：内存缓慢持续上升；Full GC 后 Old 区仍无法释放；应用运行越久占用越高；堆转储中同一类对象数量异常。
+
+**处置**：
+
+1. 在重启前 dump 堆，保留现场；
+2. 用 MAT 分析泄漏嫌疑对象和 GC Roots 引用链；
+3. 定位持有大量对象或未关闭资源的代码；
+4. 修复后灰度发布并观察内存曲线；
+5. 重启只是临时止损，不能替代修复。
+
+### 4.2 流量突增导致对象激增
+
+**特征**：内存随 QPS 同步上升；GC 能回收大部分；请求量回落后内存下降。
+
+**处置**：
+
+1. 扩容分摊流量；
+2. 对非核心接口限流、降级；
+3. 检查缓存是否被大量写入；
+4. 评估是否需要调整堆大小或实例规格。
+
+### 4.3 缓存配置不当
+
+**特征**：本地缓存或堆内缓存占用大；命中率低；TTL 过长或没有上限；日志中有缓存淘汰告警。
+
+**处置**：
+
+1. 给缓存设置容量上限和淘汰策略（LRU/LFU）；
+2. 设置合理 TTL，避免无限增长；
+3. 大缓存迁移到 Redis 等外部缓存；
+4. 监控缓存条目数和命中率。
+
+### 4.4 大文件或批量数据处理
+
+**特征**：特定时间点内存突增；日志中有文件上传、导出、批量导入；处理完成后内存回落。
+
+**处置**：
+
+1. 改为流式处理，避免一次性加载；
+2. 限制上传文件大小；
+3. 分批处理，控制批次大小；
+4. 把重任务放到异步队列或独立任务集群。
+
+### 4.5 JVM 参数或容器 limit 不匹配
+
+**特征**：容器 limit 小于堆上限；Pod 被 OOMKilled 但 JVM 没有抛 `OutOfMemoryError`；Metaspace 或 DirectMemory 溢出。
+
+**处置**：
+
+1. 堆上限应小于容器 limit，给堆外内存、线程栈和系统预留空间；
+2. 开启容器感知（`-XX:+UseContainerSupport`，新版本默认开启）；
+3. 合理设置 Metaspace 和 DirectMemory 上限；
+4. 不要简单把 `-Xmx` 设成等于容器 limit。
+
+### 4.6 线程数过多
+
+**特征**：线程数持续增长；每个线程栈占用固定内存；大量线程处于 WAITING/BLOCKED。
+
+**处置**：
+
+1. 检查线程池是否无界、是否重复创建；
+2. 给线程池设置核心数、最大数和队列上限；
+3. 排查阻塞调用和连接泄漏；
+4. 必要时抓 thread dump 分析。
+
+## 5. 止损与根因修复
+
+| 阶段 | 动作 | 注意事项 |
+|---|---|---|
+| 立即止损 | 扩容、限流、回滚、重启异常实例 | 重启前尽量 dump 堆 |
+| 保留现场 | 堆转储、GC 日志、线程栈、监控快照 | 注意 STW 和磁盘空间 |
+| 根因修复 | 修泄漏、调缓存、调 JVM、改批处理 | 修复后做压测和长时间观察 |
+| 预防 | 容量规划、内存基线、告警分级 | 区分正常缓存与泄漏 |
+
+## 6. 验证与恢复标准
+
+- 内存回落到安全水位（例如 <70%~80%，以基线为准）；
+- Full GC 频率和停顿时间恢复正常；
+- 无 `OOMKilled`、无 `OutOfMemoryError`；
+- 线程数、连接数稳定；
+- 观察至少 30 分钟，确认内存曲线不再持续上升。
+
+## 7. 高危操作与注意事项
+
+- **不要**在怀疑内存泄漏时直接重启而不 dump 堆，否则无法定位根因。
+- **不要**在生产随意执行 `jmap -dump`，它会触发 STW 并占用大量磁盘。
+- **不要**使用 JDK 9+ 已移除的 `jmap -heap`，改用 `jcmd GC.heap_info`。
+- **不要**把 `-Xmx` 设置成等于容器 limit，必须给堆外内存和系统留余量。
+- **不要**通过无限增大堆来掩盖泄漏；堆越大，Full GC 停顿可能越长。
+- 清理缓存或重启前，确认不会引发缓存击穿和数据库压力突增。
+
+## 8. 相关告警
+
+- `HighCPUUsage`：CPU 使用率过高（可能伴随频繁 GC）
+- `FrequentGC`：GC 频率过高
+- `OOMKilled`：容器内存超限被杀死
+- `PodRestart`：Pod 重启次数异常
+- `SlowResponse`：响应时间过长
+
+## 9. 参考依据
+
+- Oracle JDK Troubleshooting Guide：`jcmd`、`jmap`、`jstat`、GC 日志
+- Kubernetes 内存资源管理：requests/limits 与 OOMKilled
+- Eclipse MAT：堆转储分析
+- Google SRE Book：容量规划与过载处理

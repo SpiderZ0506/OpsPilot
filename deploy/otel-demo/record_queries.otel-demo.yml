@@ -1,0 +1,62 @@
+# scripts/record_incident.py 的 PromQL 模板（OpenTelemetry Demo 版）。
+# {{service}} 由 --service-map 映射为 Demo 实际服务名（checkout/payment/product-catalog/frontend）。
+#
+# Demo 的指标口径不统一：
+# - HTTP 服务：http_server_request_duration_seconds_*（frontend）
+# - Go gRPC（新语义）：rpc_server_call_duration_seconds_*，状态标签 rpc_response_status_code
+# - Java/Python gRPC（旧语义）：rpc_server_duration_milliseconds_*，状态标签 rpc_grpc_status_code
+# - Node payment：没有原生 rpc_server 指标，用 collector spanmetrics 的
+#   traces_span_metrics_* 作为兜底（状态标签 status_code）
+# PromQL 的 `or` 在左侧无数据时使用右侧，依次回退。
+metrics:
+  qps: |
+    sum(rate(http_server_request_duration_seconds_count{service_name="{{service}}"}[2m]))
+    or
+    sum(rate(rpc_server_call_duration_seconds_count{service_name="{{service}}"}[2m]))
+    or
+    sum(rate(rpc_server_duration_milliseconds_count{service_name="{{service}}"}[2m]))
+    or
+    sum(rate(traces_span_metrics_calls_total{service_name="{{service}}"}[2m]))
+  rt: |
+    histogram_quantile(0.95, sum by (le) (rate(http_server_request_duration_seconds_bucket{service_name="{{service}}"}[2m]))) * 1000
+    or
+    histogram_quantile(0.95, sum by (le) (rate(rpc_server_call_duration_seconds_bucket{service_name="{{service}}"}[2m]))) * 1000
+    or
+    histogram_quantile(0.95, sum by (le) (rate(rpc_server_duration_milliseconds_bucket{service_name="{{service}}"}[2m])))
+    or
+    histogram_quantile(0.95, sum by (le) (rate(traces_span_metrics_duration_milliseconds_bucket{service_name="{{service}}"}[2m])))
+  error_rate: |
+    (
+      100 * sum(rate(http_server_request_duration_seconds_count{service_name="{{service}}",http_response_status_code=~"5.."}[2m]))
+      / sum(rate(http_server_request_duration_seconds_count{service_name="{{service}}"}[2m]))
+      or
+      100 * sum(rate(rpc_server_call_duration_seconds_count{service_name="{{service}}",rpc_response_status_code!="OK"}[2m]))
+      / sum(rate(rpc_server_call_duration_seconds_count{service_name="{{service}}"}[2m]))
+      or
+      100 * sum(rate(rpc_server_duration_milliseconds_count{service_name="{{service}}",rpc_grpc_status_code!="0"}[2m]))
+      / sum(rate(rpc_server_duration_milliseconds_count{service_name="{{service}}"}[2m]))
+      or
+      100 * sum(rate(traces_span_metrics_calls_total{service_name="{{service}}",status_code="STATUS_CODE_ERROR"}[2m]))
+      / sum(rate(traces_span_metrics_calls_total{service_name="{{service}}"}[2m]))
+    )
+    or
+    0 * (
+      sum(rate(http_server_request_duration_seconds_count{service_name="{{service}}"}[2m]))
+      or
+      sum(rate(rpc_server_call_duration_seconds_count{service_name="{{service}}"}[2m]))
+      or
+      sum(rate(rpc_server_duration_milliseconds_count{service_name="{{service}}"}[2m]))
+      or
+      sum(rate(traces_span_metrics_calls_total{service_name="{{service}}"}[2m]))
+    )
+  # 已验证的实际指标名：
+  # container_cpu_utilization_ratio（0~1）、container_memory_usage_total_bytes（bytes）
+  cpu_usage: 'max(container_cpu_utilization_ratio{container_name="{{service}}"}) * 100'
+  memory_usage: 'max(container_memory_usage_total_bytes{container_name="{{service}}"}) / 1048576'
+
+metric_units:
+  cpu_usage: "%"
+  memory_usage: "MiB"
+  qps: "req/s"
+  rt: "ms"
+  error_rate: "%"

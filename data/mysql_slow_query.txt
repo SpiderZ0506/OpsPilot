@@ -1,0 +1,220 @@
+# MySQL 慢查询与索引缺失处理方案
+
+> **文档元数据（合成演示语料）**
+> - doc_id: sop-mysql-slow-query
+> - source: synthetic-demo（参考公开 SRE 实践整理）
+> - version: 1.0
+> - updated_at: 2026-10-26
+> - applies_to: MySQL 5.7 / 8.0（其他关系型数据库思路类似）
+> - owner: demo-ops
+> - status: synthetic
+
+## 1. 告警定义
+
+- **告警名**：`MySQLSlowQuery`（演示用自定义告警）
+- **级别**：警告
+- **典型触发条件**：慢查询数量持续上升，或单条 SQL 执行时间超过 `long_query_time`
+- **典型日志/异常**：
+  - `Slow SQL detected`
+  - `Read timeout from MySQL`
+  - 数据库 CPU / IO 升高
+  - 连接池 pending 上升
+- **阈值说明**：`long_query_time` 默认 10 秒，生产通常调到 0.5~2 秒；要结合业务 SLO，不能只看默认值。
+
+## 2. 影响面
+
+慢查询会导致：
+
+- 接口 P99 上升，用户等待变长；
+- 数据库连接被长时间占用，连接池耗尽；
+- 数据库 CPU、IO、锁等待上升；
+- 主从延迟，影响读一致性；
+- 严重时拖垮整个数据库，引发服务不可用。
+
+## 3. 排查步骤
+
+### 3.1 开启并检查慢查询日志
+
+```sql
+SHOW VARIABLES LIKE 'slow_query_log';
+SHOW VARIABLES LIKE 'long_query_time';
+SHOW VARIABLES LIKE 'slow_query_log_file';
+SHOW VARIABLES LIKE 'log_queries_not_using_indexes';
+```
+
+- 确认慢查询日志已开启；
+- `log_queries_not_using_indexes` 会产生大量日志，生产慎用；
+- 用 `pt-query-digest` 或 `mysqldumpslow` 聚合分析，找 TOP SQL；
+- 关注执行次数、总耗时、平均耗时、扫描行数、返回行数。
+
+### 3.2 分析执行计划
+
+```sql
+EXPLAIN SELECT ...;
+EXPLAIN ANALYZE SELECT ...;   -- MySQL 8.0.18+
+```
+
+重点看：
+
+- `type`：`ALL`（全表扫描）、`index`、`range`、`ref`、`eq_ref`、`const`；
+- `possible_keys` / `key`：是否用上预期索引；
+- `key_len`：联合索引实际用了多少列；
+- `rows`：预估扫描行数；
+- `filtered`：过滤比例；
+- `Extra`：`Using filesort`、`Using temporary`、`Using index`（覆盖索引）。
+
+### 3.3 检查当前会话与锁
+
+```sql
+SHOW PROCESSLIST;
+SHOW ENGINE INNODB STATUS;
+SELECT * FROM sys.innodb_lock_waits;
+```
+
+- 是否有长时间运行的查询；
+- 是否有未提交事务、锁等待、死锁；
+- 是否有大批量导入/更新；
+- 是否有 DDL 阻塞（加索引、改表）。
+
+### 3.4 检查索引设计
+
+常见问题：
+
+- 缺少索引，或索引列顺序不对；
+- 联合索引不满足最左前缀；
+- 在索引列上使用函数、表达式或隐式类型转换；
+- 使用前导通配符 `LIKE '%keyword%'`；
+- 索引选择性太低，优化器放弃使用；
+- 索引过多导致写入放大。
+
+### 3.5 检查数据量与统计信息
+
+- 表数据量是否快速增长；
+- 是否有历史数据未归档；
+- `ANALYZE TABLE` 更新统计信息；
+- 是否需要分区、归档、冷热分离；
+- 是否有大字段（TEXT/BLOB）拖慢查询。
+
+### 3.6 检查应用侧
+
+- 是否有 N+1 查询；
+- 是否一次查询返回大量数据；
+- 是否深分页（`LIMIT 1000000, 20`）；
+- 是否在事务中做远程调用；
+- 是否缺少查询超时设置。
+
+## 4. 常见原因与处置
+
+### 4.1 缺少索引或索引失效
+
+**特征**：`EXPLAIN` 显示 `type=ALL`、`rows` 很大、`key=NULL`；扫描行数远大于返回行数。
+
+**处置**：
+
+1. 根据查询条件设计联合索引，注意最左前缀；
+2. 尽量使用覆盖索引，减少回表；
+3. 避免在索引列上使用函数、隐式转换；
+4. 避免前导通配符；
+5. 用 `EXPLAIN` 验证优化效果。
+
+### 4.2 全表扫描或选择性差
+
+**特征**：表很大，过滤条件区分度低；优化器认为走索引更慢；扫描大量行。
+
+**处置**：
+
+1. 增加更有选择性的过滤条件；
+2. 设计更合适的联合索引；
+3. 对大表做分区或归档；
+4. 评估是否适合走覆盖索引；
+5. 不要盲目强制 `FORCE INDEX`，要结合执行计划。
+
+### 4.3 锁等待或长事务
+
+**特征**：`sys.innodb_lock_waits` 有记录；事务长时间未提交；更新同一行/同一范围并发高。
+
+**处置**：
+
+1. 缩短事务，尽快提交；
+2. 避免在事务中调用远程接口、等待用户输入；
+3. 统一加锁顺序，降低死锁概率；
+4. 评估隔离级别；
+5. 必要时在审批后 kill 长时间事务。
+
+### 4.4 N+1 查询
+
+**特征**：一次请求产生大量相似 SQL；单条很快但总耗时高；数据库 QPS 异常高。
+
+**处置**：
+
+1. 改为批量查询（`IN`、join）；
+2. 使用 ORM 的预加载/批量加载；
+3. 对关联数据做缓存；
+4. 控制单次批量大小。
+
+### 4.5 深分页
+
+**特征**：`LIMIT offset, size` 的 offset 很大；扫描行数随页码线性增长；越往后越慢。
+
+**处置**：
+
+1. 使用游标/keyset 分页（`WHERE id > last_id LIMIT n`）；
+2. 先查主键再回表；
+3. 限制最大页数；
+4. 对导出类需求走异步任务。
+
+### 4.6 服务器资源或 IO 瓶颈
+
+**特征**：慢查询伴随磁盘 IO 高、buffer pool 命中率低、CPU 高；所有 SQL 都变慢。
+
+**处置**：
+
+1. 检查磁盘 IO、IOPS、延迟；
+2. 调整 buffer pool 大小（在内存允许范围内）；
+3. 优化大查询、减少全表扫描；
+4. 评估读写分离、增加只读副本；
+5. 检查是否有备份、批量任务占用 IO。
+
+## 5. 止损与根因修复
+
+| 阶段 | 动作 | 注意事项 |
+|---|---|---|
+| 立即止损 | kill 长查询（审批）、限流、降级、回滚新 SQL | 先确认会话用途 |
+| 快速定位 | 慢查询日志、`EXPLAIN`、锁等待、连接池 | 用聚合工具找 TOP SQL |
+| 根因修复 | 补索引、改写 SQL、缩短事务、归档数据 | 大表加索引要走在线 DDL |
+| 预防 | 慢查询门禁、SQL 审核、容量规划 | 上线前看执行计划 |
+
+## 6. 验证与恢复标准
+
+- TOP 慢查询消失或耗时大幅下降；
+- 数据库 CPU、IO 回到正常；
+- 连接池 pending 回落；
+- 接口 P99 恢复到 SLO；
+- 主从延迟恢复正常；
+- 观察至少 30 分钟，确认没有新的慢查询。
+
+## 7. 高危操作与注意事项
+
+- **不要**在大表上直接 `ALTER TABLE ADD INDEX`，应使用 online DDL 或 `pt-online-schema-change` / `gh-ost`，并评估锁表和复制延迟。
+- **不要**在未确认会话用途时批量 kill 查询/事务。
+- **不要**使用 `SELECT *` 查询大表，按需取列。
+- **不要**在索引列上做隐式类型转换（例如字符串列用数字比较）。
+- **不要**使用前导通配符 `LIKE '%x%'` 做高频查询。
+- **不要**为了“优化”给每个列都建索引，写入放大和优化器负担会更糟。
+- 慢查询优化后要回归测试，避免改变结果语义。
+
+## 8. 相关告警
+
+- `SlowResponse`：响应时间过长
+- `DbConnectionPoolExhausted`：数据库连接池耗尽
+- `HighCPUUsage`：CPU 使用率过高
+- `ReplicationLag`：主从延迟
+- `DiskIOHigh`：磁盘 IO 过高
+
+## 9. 参考依据
+
+- MySQL 8.0 Reference Manual：慢查询日志、`EXPLAIN`、索引、InnoDB 锁
+- MySQL `sys` schema：`innodb_lock_waits`、`statements_with_full_table_scans`
+- Percona Toolkit：`pt-query-digest`、`pt-online-schema-change`
+- gh-ost：在线 DDL 工具
+- Google SRE Book：数据库容量与延迟

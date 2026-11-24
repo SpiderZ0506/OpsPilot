@@ -1,0 +1,30 @@
+{
+  "gateway-service": {
+    "role": "frontend / Envoy 入口",
+    "backend_service": "frontend",
+    "upstream": [],
+    "downstream": ["order-service", "inventory-service"],
+    "middleware": ["Envoy"]
+  },
+  "order-service": {
+    "role": "checkout 下单编排",
+    "backend_service": "checkout",
+    "upstream": ["gateway-service"],
+    "downstream": ["payment-service", "inventory-service"],
+    "middleware": ["Valkey(cart)"]
+  },
+  "payment-service": {
+    "role": "payment 支付扣款",
+    "backend_service": "payment",
+    "upstream": ["order-service"],
+    "downstream": [],
+    "middleware": []
+  },
+  "inventory-service": {
+    "role": "product-catalog 商品目录/库存",
+    "backend_service": "product-catalog",
+    "upstream": ["order-service", "gateway-service"],
+    "downstream": [],
+    "middleware": ["PostgreSQL"]
+  }
+}

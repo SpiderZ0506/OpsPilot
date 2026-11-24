@@ -1,0 +1,7 @@
+# agent 服务名 -> 后端实际标签值
+# Online Boutique 示例；使用 OpenTelemetry Demo 时按实际服务名调整。
+order-service: checkoutservice
+payment-service: paymentservice
+inventory-service: productcatalogservice
+gateway-service: frontend
+user-service: userservice

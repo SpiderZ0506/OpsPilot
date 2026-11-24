@@ -1,0 +1,35 @@
+# 录制用 Prometheus：接收 OTel Collector 的 OTLP 指标，并评估告警规则。
+global:
+  scrape_interval: 60s
+  evaluation_interval: 30s
+
+rule_files:
+  - /etc/prometheus/alerting-rules.yml
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["alertmanager:9093"]
+
+# 与 OpenTelemetry Demo 的配置保持一致：把 service.name 等资源属性提升为标签，
+# 这样 PromQL 可以直接用 service_name="payment"。
+otlp:
+  keep_identifying_resource_attributes: true
+  promote_resource_attributes:
+    - service.instance.id
+    - service.name
+    - service.namespace
+    - service.version
+    - service.criticality
+    - container.name
+    - host.name
+
+storage:
+  tsdb:
+    out_of_order_time_window: 30m
+
+# 至少保留一个抓取目标，verify_observability.py 会用 /api/v1/query?query=up 检查连通性。
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]

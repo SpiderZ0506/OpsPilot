@@ -1,0 +1,52 @@
+# Loki ruler 日志告警：把日志里的故障信号补成 Alertmanager 告警。
+# 用于 span status 未置 ERROR、HTTP 只返回 4xx 的场景（paymentFailure 等）。
+groups:
+  - name: aiops-demo-logs
+    interval: 15s
+    rules:
+      - alert: PaymentFailureLogs
+        expr: |
+          sum(
+            count_over_time(
+              {service_name="payment"} |~ "(?i)payment request failed|invalid token" [2m]
+            )
+          ) > 0
+        for: 1m
+        labels:
+          severity: critical
+          service_name: payment
+        annotations:
+          summary: "payment-service 日志出现支付失败"
+          description: "最近 2 分钟出现 {{ $value }} 条 Payment request failed / Invalid token 日志。"
+
+      - alert: PaymentUnreachableLogs
+        expr: |
+          sum(
+            count_over_time(
+              {service_name=~"checkout|frontend"}
+              |~ "(?i)badaddress|connection refused|code = unavailable|could not connect|failed to place order"
+              [2m]
+            )
+          ) > 0
+        for: 1m
+        labels:
+          severity: critical
+          service_name: payment
+        annotations:
+          summary: "order-service/frontend 日志显示支付不可达"
+          description: "最近 2 分钟出现 {{ $value }} 条支付连接失败日志。"
+
+      - alert: ProductCatalogLockLogs
+        expr: |
+          sum(
+            count_over_time(
+              {service_name="product-catalog"} |~ "(?i)lock contention|access exclusive" [2m]
+            )
+          ) > 0
+        for: 1m
+        labels:
+          severity: warning
+          service_name: product-catalog
+        annotations:
+          summary: "inventory-service 日志显示商品表锁竞争"
+          description: "最近 2 分钟出现 {{ $value }} 条 lock contention 日志。"

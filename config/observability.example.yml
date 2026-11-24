@@ -1,0 +1,11 @@
+# 复制为 config/observability.yml 后填写；后者已被 .gitignore 忽略。
+# 所有字段都可省略：省略时回退环境变量或代码默认值。
+# 注意：空值不要覆盖环境变量；EU/自建 LangSmith 请通过 endpoint 或环境变量指定。
+langsmith:
+  enabled: true
+  api_key: ""                 # 必填；留空回退 LANGSMITH_API_KEY / LANGCHAIN_API_KEY
+  # project: "aiops-agent"
+  # endpoint: ""              # EU 账号填 https://eu.api.smith.langchain.com
+  # environment: "local"
+  # sampling_rate: 1.0
+  # workspace_id: ""

@@ -1,0 +1,18 @@
+# 复制本文件为 config/model.yml 后填写。
+# config/model.yml 已被 .gitignore 忽略，不会提交到仓库。
+# deepseek.api_key 留空时，会回退读取环境变量 DEEPSEEK_API_KEY。
+
+deepseek:
+  api_key: "sk-..."
+  # 可选：自定义 API 地址；留空使用官方默认地址
+  base_url: ""
+  # 可选：覆盖 config/rag.yml 中的 chat_model_name
+  chat_model_name: ""
+  # 原生流式输出；如遇兼容问题可改为 false，回退到一次性返回后再展示
+  streaming: true
+  # 流式请求返回 token 用量，评测的 token 指标依赖它
+  stream_usage: true
+  # 单次请求超时（秒）；避免 DeepSeek 偶发 stall 时无限等待
+  timeout_seconds: 60
+  # 超时/连接失败时的重试次数（不含首次请求）
+  max_retries: 1

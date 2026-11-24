@@ -1,0 +1,93 @@
+# =========================
+# Python
+# =========================
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Virtual environments / conda
+.venv/
+venv/
+env/
+.conda/
+
+# Packaging / build
+build/
+dist/
+*.egg-info/
+.eggs/
+
+# Test / cache
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# =========================
+# Environment / secrets
+# =========================
+.env
+.env.*
+!.env.example
+
+# Local model credentials (copy from config/model.example.yml)
+config/model.yml
+# Local LangSmith credentials (copy from config/observability.example.yml)
+config/observability.yml
+
+# =========================
+# Logs
+# =========================
+logs/
+*.log
+
+# =========================
+# Runtime generated data
+# =========================
+chroma_db/
+chroma_db.old/
+# 向量库增量导入的 MD5 去重记录：由 rag/vector_store.py 生成
+md5.txt
+storage/
+# 录制遥测快照可能包含日志/PII，默认不提交
+data/incidents/
+# 录制过程中由 inject_fault.py 生成的变更事件（含注入时间/flag）
+data/changes/
+
+# =========================
+# Evaluation outputs
+# =========================
+eval/results/*
+!eval/results/.gitkeep
+
+# =========================
+# Local notes / scratch files
+# =========================
+PROGRESS.md
+IMPROVEMENT_ROADMAP.md
+DEEPSEEK_MIGRATION.md
+notes/
+.tmp*
+
+# Optional: if you later generate temp reports locally
+tmp/
+temp/
+*.tmp
+
+# =========================
+# Streamlit
+# =========================
+.streamlit/secrets.toml
+
+# =========================
+# IDE / Editor
+# =========================
+.idea/
+.vscode/
+
+# =========================
+# OS junk
+# =========================
+.DS_Store
+Thumbs.db

@@ -1,0 +1,22 @@
+chat_model_name: deepseek-flash
+embedding_model_name: BAAI/bge-small-zh-v1.5
+
+# 检索后重排：先向量召回 candidates 条，再用 CrossEncoder 精排取 top_k
+rerank_enabled: true
+rerank_model_name: BAAI/bge-reranker-base
+rerank_candidates: 20
+rerank_top_k: 5
+rerank_device: cpu
+rerank_batch_size: 8
+
+# 混合检索：向量召回 + BM25 关键词召回，RRF 融合后再 rerank
+# BM25 索引在服务初始化时从 Chroma 构建，文档更新后需重启进程
+hybrid_enabled: true
+bm25_candidates: 20
+hybrid_fuse_top_n: 20
+rrf_k: 60
+
+# 查询改写：LLM 把多概念问题拆成最多 3 条子查询，与原问题多路召回后 RRF 融合
+# max_queries 含原始 query；失败时自动回退原查询
+query_rewrite_enabled: true
+query_rewrite_max_queries: 4

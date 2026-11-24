@@ -1,0 +1,95 @@
+# 录制用告警规则：故障注入后 1~2 分钟内进入 firing，Alertmanager API 可被录制脚本读取。
+# Demo 的指标口径不统一，规则按 HTTP / 新 gRPC / 旧 gRPC / spanmetrics 四层回退。
+groups:
+  - name: aiops-demo-http
+    rules:
+      - alert: ServiceHighErrorRate
+        expr: |
+          (
+            sum by (service_name) (
+              rate(http_server_request_duration_seconds_count{service_name=~"checkout|payment|product-catalog|frontend",http_response_status_code=~"5.."}[2m])
+            )
+            /
+            sum by (service_name) (
+              rate(http_server_request_duration_seconds_count{service_name=~"checkout|payment|product-catalog|frontend"}[2m])
+            )
+          ) > 0.1
+          or
+          (
+            sum by (service_name) (
+              rate(rpc_server_call_duration_seconds_count{service_name=~"checkout|payment|product-catalog|frontend",rpc_response_status_code!="OK"}[2m])
+            )
+            /
+            sum by (service_name) (
+              rate(rpc_server_call_duration_seconds_count{service_name=~"checkout|payment|product-catalog|frontend"}[2m])
+            )
+          ) > 0.1
+          or
+          (
+            sum by (service_name) (
+              rate(rpc_server_duration_milliseconds_count{service_name=~"checkout|payment|product-catalog|frontend",rpc_grpc_status_code!="0"}[2m])
+            )
+            /
+            sum by (service_name) (
+              rate(rpc_server_duration_milliseconds_count{service_name=~"checkout|payment|product-catalog|frontend"}[2m])
+            )
+          ) > 0.1
+          or
+          (
+            sum by (service_name) (
+              rate(traces_span_metrics_calls_total{service_name=~"checkout|payment|product-catalog|frontend",status_code="STATUS_CODE_ERROR"}[2m])
+            )
+            /
+            sum by (service_name) (
+              rate(traces_span_metrics_calls_total{service_name=~"checkout|payment|product-catalog|frontend"}[2m])
+            )
+          ) > 0.1
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.service_name }} 错误率超过 10%"
+          description: "最近 2 分钟 {{ $labels.service_name }} 的错误占比为 {{ $value | humanizePercentage }}。"
+
+      - alert: ServiceHighLatency
+        # Demo 的 checkout PlaceOrder 基线 P95 约 1~7s（串联 cart/currency/payment/
+        # shipping/email），会持续误报；延迟告警排除 checkout。checkout 的 rt 仍会被
+        # record_incident 录制，事故评测可把它作为下游症状证据。
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum by (le, service_name) (
+              rate(http_server_request_duration_seconds_bucket{service_name=~"payment|product-catalog|frontend"}[2m])
+            )
+          ) > 2
+          or
+          histogram_quantile(
+            0.95,
+            sum by (le, service_name) (
+              rate(rpc_server_call_duration_seconds_bucket{service_name=~"payment|product-catalog|frontend"}[2m])
+            )
+          ) > 2
+          or
+          histogram_quantile(
+            0.95,
+            sum by (le, service_name) (
+              rate(rpc_server_duration_milliseconds_bucket{service_name=~"payment|product-catalog|frontend"}[2m])
+            )
+          ) > 2000
+          or
+          histogram_quantile(
+            0.95,
+            sum by (le, service_name) (
+              rate(traces_span_metrics_duration_milliseconds_bucket{service_name=~"payment|product-catalog|frontend"}[2m])
+            )
+          ) > 2000
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.service_name }} P95 延迟超过 2s"
+          description: "最近 2 分钟 {{ $labels.service_name }} 的 P95 延迟为 {{ $value }}（HTTP/新 gRPC 为秒，旧 gRPC/spanmetrics 为毫秒）。"
+
+# 说明：容器 CPU（container_cpu_utilization_ratio）仍由 record_incident 录制，
+# 但本 Demo 的 payment 常态超过 100%（多核），CPU 告警会持续误报；本事故集不注入
+# CPU 故障，因此不配置 CPU 告警。需要 CPU 场景时再加 adHighCpu 和独立阈值。

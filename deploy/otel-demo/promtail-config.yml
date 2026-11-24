@@ -1,0 +1,39 @@
+# Promtail：从 Docker 容器 stdout/stderr 采集业务日志并推送 Loki。
+# 只保留 agent 映射的四个 Demo 容器，避免把 promtail/loki/prometheus 自身日志
+# 采进去形成反馈循环，也避免海量访问日志撑爆 Loki 限流。
+server:
+  http_listen_port: 9080
+  grpc_listen_port: 0
+  log_level: warn
+
+positions:
+  filename: /tmp/positions.yaml
+
+clients:
+  - url: http://loki:3100/loki/api/v1/push
+
+scrape_configs:
+  - job_name: docker
+    docker_sd_configs:
+      - host: unix:///var/run/docker.sock
+        refresh_interval: 5s
+    relabel_configs:
+      # 只采集 order/payment/inventory/gateway 对应的 Demo 容器
+      - source_labels: ['__meta_docker_container_name']
+        regex: '/(checkout|payment|product-catalog|frontend)'
+        action: keep
+      - source_labels: ['__meta_docker_container_name']
+        regex: '/(.*)'
+        target_label: 'container_name'
+      # 与 collector OTLP 日志使用同一个 service_name 标签，录制查询只需
+      # {service_name="payment"}，即可同时覆盖 stdout 与 OTLP 两路日志。
+      - source_labels: ['__meta_docker_container_name']
+        regex: '/(.*)'
+        target_label: 'service_name'
+      - source_labels: ['__meta_docker_container_log_stream']
+        target_label: 'stream'
+      - source_labels: ['__meta_docker_container_id']
+        target_label: '__path__'
+        replacement: '/var/lib/docker/containers/$1/$1-json.log'
+    pipeline_stages:
+      - docker: {}

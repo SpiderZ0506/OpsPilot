@@ -1,0 +1,7 @@
+# Agent 服务名 -> OpenTelemetry Demo 实际服务名/容器名
+# Demo 的 OTEL_SERVICE_NAME 与 container_name 同名，因此同一个值可用于
+# service_name 与 container_name 两种标签。
+order-service: checkout
+payment-service: payment
+inventory-service: product-catalog
+gateway-service: frontend

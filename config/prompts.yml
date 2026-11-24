@@ -1,0 +1,10 @@
+main_prompt_path : prompts/main_prompt.txt
+rag_summarize_prompt_path : prompts/rag_summarize.txt
+report_prompt_path : prompts/report_prompt.txt
+router_prompt_path : prompts/router_prompt.txt
+knowledge_qa_prompt_path : prompts/knowledge_qa_prompt.txt
+incident_prompt_path : prompts/incident_prompt.txt
+topology_prompt_path : prompts/topology_prompt.txt
+report_router_prompt_path : prompts/report_router_prompt.txt
+context_summary_prompt_path : prompts/context_summary.txt
+query_rewrite_prompt_path : prompts/query_rewrite.txt

@@ -1,0 +1,71 @@
+# 单机 Loki：接收 OTel Collector 的 OTLP 日志（/otlp/v1/logs），本地文件系统存储。
+# service.name 会被提升为 service_name 流标签，录制脚本用 {service_name="payment"} 查询。
+auth_enabled: false
+
+server:
+  http_listen_port: 3100
+  grpc_listen_port: 9096
+  log_level: warn
+
+common:
+  instance_addr: 127.0.0.1
+  path_prefix: /loki
+  storage:
+    filesystem:
+      chunks_directory: /loki/chunks
+      rules_directory: /loki/rules
+  replication_factor: 1
+  ring:
+    kvstore:
+      store: inmemory
+
+schema_config:
+  configs:
+    - from: 2020-10-24
+      store: tsdb
+      object_store: filesystem
+      schema: v13
+      index:
+        prefix: index_
+        period: 24h
+
+distributor:
+  otlp_config:
+    # OTLP 日志的资源属性 → Loki 流标签（默认已包含这些，显式声明避免版本差异）
+    default_resource_attributes_as_index_labels:
+      - service.name
+      - service.namespace
+      - service.instance.id
+
+limits_config:
+  # 必须为 true，否则 Loki 会拒绝带 structured metadata 的 OTLP 日志。
+  # collector 侧的 transform/loki_clean 已在导出前清空非索引属性，规避
+  # Loki 3.5 的 "negative structured metadata bytes received" bug。
+  allow_structured_metadata: true
+  retention_period: 72h
+  reject_old_samples: false
+  # Demo 的 checkout/payment 在故障时日志量较大；默认 4MB/s 容易 429。
+  ingestion_rate_mb: 16
+  ingestion_burst_size_mb: 32
+
+compactor:
+  working_directory: /loki/compactor
+  compaction_interval: 10m
+  retention_enabled: true
+  retention_delete_delay: 2h
+  delete_request_store: filesystem
+
+ruler:
+  storage:
+    type: local
+    local:
+      directory: /etc/loki/rules
+  rule_path: /tmp/loki-rules-tmp
+  alertmanager_url: http://alertmanager:9093
+  enable_alertmanager_v2: true
+  ring:
+    kvstore:
+      store: inmemory
+  enable_api: true
+  evaluation_interval: 15s
+  poll_interval: 15s

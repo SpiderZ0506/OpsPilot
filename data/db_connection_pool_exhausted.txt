@@ -1,0 +1,215 @@
+# 数据库连接池耗尽告警处理方案
+
+> **文档元数据（合成演示语料）**
+> - doc_id: sop-db-connection-pool
+> - source: synthetic-demo（参考公开 SRE 实践整理）
+> - version: 1.0
+> - updated_at: 2026-10-26
+> - applies_to: Java/Spring + HikariCP/Druid + MySQL（其他连接池思路类似）
+> - owner: demo-ops
+> - status: synthetic
+
+## 1. 告警定义
+
+- **告警名**：`DbConnectionPoolExhausted`（演示用自定义告警）
+- **级别**：严重
+- **典型触发条件**：连接池 active 达到 max，pending 持续大于 0；获取连接超时；错误率上升
+- **典型日志/异常**：
+  - `SQLTransientConnectionException: Connection is not available, request timed out after 30000ms`
+  - `Connection pool exhausted`
+  - `RejectedExecutionException`（线程池被阻塞的请求占满后出现）
+  - 接口 5xx、P99 延迟上升
+- **阈值说明**：不同连接池的指标名不同，阈值应结合池大小、DB 容量和业务并发设定。
+
+## 2. 影响面
+
+连接池耗尽会导致：
+
+- 请求在获取连接处排队，接口延迟上升；
+- 线程池被阻塞请求占满，出现拒绝任务；
+- 错误率上升，触发上游重试和熔断；
+- 数据库连接数打满，影响同库其他服务；
+- 严重时演变为服务不可用。
+
+## 3. 排查步骤
+
+### 3.1 确认连接池状态
+
+以 HikariCP + Micrometer 为例，重点看：
+
+- `hikaricp_connections_active`：活跃连接数；
+- `hikaricp_connections_idle`：空闲连接数；
+- `hikaricp_connections_pending`：等待获取连接的线程数；
+- `hikaricp_connections_acquire_seconds`：获取连接耗时；
+- `hikaricp_connections_timeout_total`：获取超时次数；
+- `hikaricp_connections_max` / `hikaricp_connections_min`：池大小配置。
+
+Druid 可看 `ActiveCount`、`PoolingCount`、`WaitThreadCount`、`MaxActive`。
+
+判断标准：**active 长期等于 max、pending 持续大于 0、acquire 时间显著上升**，基本可以确认池耗尽。
+
+### 3.2 检查数据库侧
+
+```sql
+SHOW PROCESSLIST;
+SHOW STATUS LIKE 'Threads_connected';
+SHOW STATUS LIKE 'Threads_running';
+SHOW VARIABLES LIKE 'max_connections';
+SHOW ENGINE INNODB STATUS;
+```
+
+重点关注：
+
+- 是否有长时间运行的查询或未提交事务；
+- 是否有锁等待、死锁；
+- `Threads_connected` 是否接近 `max_connections`；
+- 是否有其他服务争抢同一个数据库连接配额；
+- 主从延迟、磁盘 IO、CPU 是否异常。
+
+### 3.3 检查应用侧
+
+- 抓 thread dump，搜索处于 `getConnection`、`HikariPool.getConnection` 的线程；
+- 看线程池队列是否堆积、是否出现拒绝；
+- 检查代码中是否有未关闭的连接（缺少 try-with-resources、异常分支未 close）；
+- 检查是否有长事务：事务中调用远程接口、批量处理、等待用户输入；
+- 检查 `connectionTimeout`、`validationTimeout`、`leakDetectionThreshold` 配置。
+
+### 3.4 关联最近变更
+
+连接池问题经常由“一个小配置”触发：
+
+- 最近是否调整了 `maximumPoolSize`、`connectionTimeout`；
+- 最近是否新增了慢 SQL、批量任务、报表查询；
+- 最近是否扩容了实例数，而数据库连接配额没变；
+- 流量是否突增，或下游变慢导致连接持有时间变长；
+- 例如：某次发布把 `maxPoolSize` 从 50 调到 20，同时又缩短了下游超时，就可能同时出现“连接不够”和“请求等待”。
+
+### 3.5 检查网络与数据库可用性
+
+- 应用能否正常解析和连接数据库；
+- 是否有 `Connection refused`、`Communications link failure`；
+- 数据库是否发生主从切换、重启、备份锁表；
+- 防火墙、安全组、TLS 证书是否变化；
+- 连接建立耗时是否异常（DNS、TLS 握手、网络 RTT）。
+
+## 4. 常见原因与处置
+
+### 4.1 池太小或配置被调小
+
+**特征**：active 长期等于 max，pending 高；数据库本身不忙；扩容实例后更严重（每个实例一份池）。
+
+**处置**：
+
+1. 先计算合理池大小，而不是直接调到很大；
+2. 评估数据库 `max_connections` 是否能支撑“实例数 × 每实例池大小”；
+3. 回滚最近的池配置变更；
+4. 通过压测确认调整后的容量和延迟。
+
+**池大小估算**：
+
+```text
+单实例池大小 ≈ QPS × 平均连接持有时间（秒）
+总连接数 = 实例数 × 单实例池大小
+总连接数应小于数据库 max_connections，并留出运维余量
+```
+
+例如：单实例 100 QPS，平均持有 50ms，则理论并发连接约 5；考虑峰值和慢查询，可设置 10~20，而不是 200。HikariCP 官方也建议池保持较小，把排队放在应用侧，避免数据库被过多连接拖垮。
+
+### 4.2 连接泄漏
+
+**特征**：池使用率随时间缓慢上升，重启后恢复；`pending` 逐渐增加；代码中有未关闭的 Connection/Statement/ResultSet。
+
+**处置**：
+
+1. 开启 `leakDetectionThreshold`（例如 10~30 秒），让连接池打印泄漏堆栈；
+2. 检查所有数据库操作是否使用 try-with-resources；
+3. 检查异常分支、异步回调、流式查询是否正确关闭；
+4. 不要把“调大池”当作泄漏的修复手段，只会延后故障。
+
+### 4.3 长 SQL 或长事务占用连接
+
+**特征**：数据库中有长时间运行的查询/事务；锁等待；慢查询日志增多；连接持有时间远高于正常值。
+
+**处置**：
+
+1. 优化慢 SQL、补索引、减少扫描行数；
+2. 给查询设置合理的 `queryTimeout`；
+3. 缩短事务范围，避免在事务中调用远程接口；
+4. 批量任务分片、限速，放到低峰期；
+5. 必要时在审批后 kill 长时间运行的会话。
+
+### 4.4 数据库连接数打满
+
+**特征**：`Threads_connected` 接近 `max_connections`；多个服务同时报连接失败；数据库 CPU/内存高。
+
+**处置**：
+
+1. 统计各服务的连接占用，找出异常增长的服务；
+2. 协调各服务调整池大小，而不是单方面调大；
+3. 评估读写分离、增加只读副本；
+4. 在数据库容量允许的前提下谨慎提高 `max_connections`；
+5. 清理空闲连接、僵死连接。
+
+### 4.5 下游或网络变慢导致连接持有时间变长
+
+**特征**：SQL 本身不慢，但连接在等待下游/网络时被长期占用；线程 dump 显示大量线程在 IO 等待。
+
+**处置**：
+
+1. 给下游调用设置超时和熔断；
+2. 不要把远程调用放在数据库事务内；
+3. 使用异步/批处理减少连接占用时间；
+4. 检查 DNS、TLS、网络 RTT。
+
+### 4.6 流量突增
+
+**特征**：QPS 明显上升，池和数据库同时吃紧；扩容后单实例压力下降但数据库总连接数上升。
+
+**处置**：
+
+1. 限流、降级非核心接口；
+2. 水平扩容前先算数据库连接预算；
+3. 增加缓存，减少数据库访问；
+4. 评估数据库读写分离和分库分表。
+
+## 5. 止损与根因修复
+
+| 阶段 | 动作 | 注意事项 |
+|---|---|---|
+| 立即止损 | 回滚池配置、限流、扩容应用、清理长事务 | 扩容前确认数据库连接配额 |
+| 快速定位 | 连接池指标、数据库会话、thread dump | 不要只看应用日志 |
+| 根因修复 | 修泄漏、优化 SQL、缩短事务、调整池大小 | 修复后压测 |
+| 预防 | 池指标告警、连接预算、慢查询治理 | 池不是越大越好 |
+
+## 6. 验证与恢复标准
+
+- `pending` 回到 0 或低位；
+- 获取连接 P99 回到正常范围；
+- 5xx、超时、`RejectedExecutionException` 消失；
+- 数据库 `Threads_connected` 稳定，不再接近上限；
+- 慢查询、锁等待下降；
+- 观察至少 30 分钟，确认没有反弹。
+
+## 7. 高危操作与注意事项
+
+- **不要**把 `maximumPoolSize` 直接调到几百；连接数受数据库容量、内存和线程调度限制，过大反而更慢。
+- **不要**在未确认会话用途时批量 kill 数据库连接。
+- **不要**用“重启所有应用实例”作为首选，可能造成连接风暴和容量归零。
+- **不要**为了缓解连接池而关闭连接超时/查询超时，故障会被掩盖。
+- **不要**忽略连接泄漏；调大池只会推迟下一次故障。
+- 扩容应用实例前，必须重新计算数据库总连接数。
+
+## 8. 相关告警
+
+- `SlowResponse`：响应时间过长
+- `HighErrorRate`：错误率过高
+- `ServiceUnavailable`：服务不可用
+- `DatabaseSlowQuery`：数据库慢查询
+- `ThreadPoolRejected`：线程池拒绝任务
+
+## 9. 参考依据
+
+- HikariCP Wiki：About Pool Sizing
+- MySQL 8.0 Reference Manual：连接管理、`max_connections`、`SHOW PROCESSLIST`
+- Druid 连接池监控指标
+- Google SRE Book：过载与排队

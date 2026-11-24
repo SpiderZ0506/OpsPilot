@@ -1,0 +1,15 @@
+# 录制用 Alertmanager：只保存告警，不向外部发送通知。
+# /api/v2/alerts 会返回当前 firing 的告警，录制脚本按 15s 轮询去重。
+global:
+  # 录制窗口短，resolved 告警 1 分钟后从 /api/v2/alerts 消失，避免污染下一场录制。
+  resolve_timeout: 1m
+
+route:
+  receiver: default
+  group_by: [alertname, service_name]
+  group_wait: 10s
+  group_interval: 30s
+  repeat_interval: 1h
+
+receivers:
+  - name: default

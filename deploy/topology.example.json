@@ -1,0 +1,27 @@
+{
+  "order-service": {
+    "upstream": ["gateway-service"],
+    "downstream": ["inventory-service", "payment-service", "user-service"],
+    "middleware": ["MySQL", "Redis", "Kafka"]
+  },
+  "payment-service": {
+    "upstream": ["gateway-service", "order-service"],
+    "downstream": ["third-party-payment-gateway"],
+    "middleware": ["MySQL", "Redis"]
+  },
+  "inventory-service": {
+    "upstream": ["order-service", "gateway-service"],
+    "downstream": [],
+    "middleware": ["MySQL", "Redis"]
+  },
+  "user-service": {
+    "upstream": ["gateway-service", "order-service"],
+    "downstream": [],
+    "middleware": ["MySQL", "Redis"]
+  },
+  "gateway-service": {
+    "upstream": [],
+    "downstream": ["order-service", "payment-service", "inventory-service", "user-service"],
+    "middleware": ["Nginx"]
+  }
+}

@@ -1,0 +1,234 @@
+# 磁盘使用率过高告警处理方案
+
+> **文档元数据（合成演示语料）**
+> - doc_id: sop-disk-high-usage
+> - source: synthetic-demo（参考公开 SRE 实践整理）
+> - version: 1.1
+> - updated_at: 2026-10-26
+> - applies_to: 通用 Linux 主机 / 容器与 Kubernetes 节点
+> - owner: demo-ops
+> - status: synthetic
+
+## 1. 告警定义
+
+- **告警名**：`HighDiskUsage`
+- **级别**：警告（>80%）/ 严重（>90%）
+- **典型触发条件**：磁盘使用率持续 5 分钟超过阈值，或 inode 使用率超过 85%
+- **补充判据**：节点出现 `DiskPressure`、Pod 被驱逐、日志写入失败、数据库报 `No space left on device`
+- **阈值说明**：80%/90% 只是演示阈值。生产要结合文件系统类型、增长速率、清理窗口和容量规划设定。
+
+## 2. 影响面
+
+磁盘空间不足会导致：
+
+- 应用无法写日志、上传文件、写临时文件；
+- 数据库无法写入，严重时出现数据损坏风险；
+- 容器运行时无法拉取镜像、无法创建容器；
+- Kubernetes 节点标记 `DiskPressure`，Pod 被驱逐；
+- 监控、审计、备份等旁路系统失效。
+
+## 3. 排查步骤
+
+### 3.1 确认是哪个挂载点
+
+```bash
+df -h
+df -i
+findmnt
+```
+
+- 区分根分区、数据盘、日志盘、容器运行时目录；
+- 同时看 inode：`df -h` 有空间但 `df -i` 耗尽，同样会导致“无法创建文件”；
+- 确认是单节点还是多节点同时告警。
+
+### 3.2 定位大目录与大文件
+
+```bash
+du -x -h --max-depth=1 /var | sort -rh | head -20
+du -x -h --max-depth=1 /var/log | sort -rh | head -20
+find /var/log -xdev -type f -size +100M -exec ls -lh {} \;
+```
+
+注意事项：
+
+- 使用 `-x` 限制在同一文件系统，避免扫描挂载的网络盘或其他分区；
+- 不要在大文件系统上直接 `du -ah /`，IO 开销很大，可能拖慢业务；
+- 从可疑目录逐层向下钻取，而不是全盘扫描。
+
+### 3.3 检查“已删除但仍被占用”的文件
+
+文件被删除后，如果进程仍持有句柄，空间不会释放：
+
+```bash
+lsof +L1 | head -50
+```
+
+处置：
+
+- 找到持有句柄的进程；
+- 优先让进程重新打开日志或 reload；
+- 必要时在维护窗口重启进程；
+- 不要只看 `du`，`du` 看不到已删除但仍被占用的空间。
+
+### 3.4 检查日志与 journal
+
+```bash
+journalctl --disk-usage
+logrotate -d /etc/logrotate.conf      # 只做 dry-run，检查配置
+ls -lh /var/log/*.log /var/log/*/*.log 2>/dev/null | sort -k5 -h | tail -20
+```
+
+- 检查 logrotate 是否执行失败、是否缺少 `postrotate` reload；
+- 检查应用是否把日志级别开到 DEBUG；
+- 容器环境还要看 `/var/log/pods`、`/var/lib/docker/containers`。
+
+### 3.5 检查容器与 Kubernetes
+
+```bash
+docker system df
+docker ps -s
+kubectl describe node <node> | grep -i -A3 diskpressure
+kubectl get pods -A --field-selector status.phase=Failed
+```
+
+- 镜像、停止的容器、构建缓存、数据卷都可能占用大量空间；
+- Kubernetes 还要关注 ephemeral-storage 和 kubelet 驱逐阈值；
+- 检查是否有异常 Pod 在疯狂写日志或临时文件。
+
+### 3.6 检查 inode 与小文件
+
+```bash
+df -i
+du --inodes -x --max-depth=1 /var | sort -rn | head -20
+find /var/spool -xdev -type f | wc -l
+```
+
+大量小文件（会话文件、缓存碎片、临时文件、邮件队列）会耗尽 inode，表现为“磁盘还有空间但写不进去”。
+
+## 4. 常见原因与处置
+
+### 4.1 日志未轮转或级别过低
+
+**特征**：`/var/log` 或应用日志目录持续增长；logrotate 未执行；日志级别为 DEBUG。
+
+**处置**：
+
+1. 修复 logrotate 配置，设置按大小/时间轮转、压缩和保留天数；
+2. 生产日志级别调整为 INFO/WARN；
+3. 清理历史日志时优先压缩、归档，再删除；
+4. 对活跃日志文件慎用 `> file` 截断，可能丢失正在排查的证据。
+
+### 4.2 临时文件堆积
+
+**特征**：`/tmp`、应用临时目录、上传目录占用大；存在大量过期文件。
+
+**处置**：
+
+1. 使用 `systemd-tmpfiles` 或 `tmpwatch` 按 TTL 清理；
+2. 应用处理完临时文件后立即删除；
+3. 限制上传文件大小和并发；
+4. 不要对未知目录直接 `rm -rf`，先确认路径和归属。
+
+### 4.3 业务数据增长
+
+**特征**：数据库文件、对象存储缓存、消息队列数据持续增长；没有归档和保留策略。
+
+**处置**：
+
+1. 建立数据保留和归档策略；
+2. 历史数据转冷存储或对象存储；
+3. 对大表做分区、归档、清理；
+4. 根据增长趋势提前扩容，而不是等打满。
+
+### 4.4 备份文件占用
+
+**特征**：备份目录多份历史备份；未压缩；未转移到专用存储。
+
+**处置**：
+
+1. 设置备份保留策略（如最近 7 天全量 + 30 天增量）；
+2. 压缩并转移到对象存储；
+3. 定期校验备份可用性；
+4. 清理前确认备份可恢复。
+
+### 4.5 Docker 镜像、容器和卷占用
+
+**特征**：`docker system df` 显示镜像、构建缓存、停止容器或卷占用大。
+
+**处置**：
+
+```bash
+docker image prune          # 清理悬空镜像，相对安全
+docker builder prune        # 清理构建缓存
+docker container prune      # 清理已停止容器
+docker system df            # 先看占用再决定
+```
+
+**高危提示**：
+
+- `docker system prune -a` 会清理所有未使用镜像，可能影响下次发布；
+- `docker system prune -a --volumes` 还会删除未使用的数据卷，**可能造成数据丢失**，生产环境不要作为常规清理手段；
+- 清理前确认没有依赖这些镜像/卷的发布或回滚流程。
+
+### 4.6 inode 耗尽
+
+**特征**：`df -h` 有空间，`df -i` 使用率接近 100%；目录下大量小文件。
+
+**处置**：
+
+1. 找出小文件集中的目录；
+2. 清理过期缓存、会话、临时文件；
+3. 应用侧合并小文件或使用对象存储；
+4. 评估文件系统 inode 配置，必要时扩容或迁移。
+
+### 4.7 已删除文件仍被进程占用
+
+**特征**：`du` 统计不大，但 `df` 使用率很高；`lsof +L1` 能看到 deleted 文件。
+
+**处置**：
+
+1. 找到持有句柄的进程；
+2. reload 或重启进程释放句柄；
+3. 如果是日志文件，可先 `truncate -s 0` 再让进程重新打开；
+4. 不要直接删除正在写入的数据库文件。
+
+## 5. 止损与根因修复
+
+| 阶段 | 动作 | 注意事项 |
+|---|---|---|
+| 立即止损 | 定向清理日志/临时文件、扩容磁盘、迁移数据 | 先确认路径和归属，避免误删 |
+| 保留现场 | 记录 `df`、`du`、`lsof` 结果 | 便于复盘增长原因 |
+| 根因修复 | 日志轮转、保留策略、归档、容量规划 | 清理只是止血 |
+| 预防 | 磁盘与 inode 双监控、增长趋势告警 | 不要只看使用率 |
+
+## 6. 验证与恢复标准
+
+- 磁盘使用率降到安全水位（例如 <70%，以基线为准）；
+- inode 使用率恢复正常；
+- 应用日志、上传、数据库写入正常；
+- Kubernetes 节点 `DiskPressure` 解除，Pod 不再被驱逐；
+- 观察至少 30 分钟，确认使用率没有继续快速上涨。
+
+## 7. 高危操作与注意事项
+
+- **不要**对未知目录执行 `rm -rf`，尤其是 `/app`、`/data`、`/var/lib` 下由其他团队维护的目录。
+- **不要**把 `docker system prune -a --volumes` 当作日常清理命令，它可能删除数据卷。
+- **不要**直接删除正在写入的数据库文件或活跃日志；优先归档、轮转或 truncate。
+- **不要**在大文件系统上全盘 `du` / `find`，可能造成 IO 风暴。
+- 删除文件前确认没有进程持有句柄；否则空间不会立即释放。
+- 扩容磁盘前确认文件系统、云盘类型和在线扩容能力。
+
+## 8. 相关告警
+
+- `InodeFull`：inode 耗尽
+- `DiskIOHigh`：磁盘 IO 过高
+- `DiskReadOnly`：文件系统只读
+- `PodEvicted`：Pod 因磁盘压力被驱逐
+- `LogWriteFailed`：日志写入失败
+
+## 9. 参考依据
+
+- Linux 手册：`df`、`du`、`lsof`、`find`、`logrotate`
+- Docker 官方文档：`docker system df`、`docker image prune`、`docker system prune`
+- Kubernetes 节点压力驱逐与 ephemeral-storage
+- Google SRE Book：容量规划与资源管理

@@ -1,0 +1,44 @@
+# 录制层：把 OTel Demo 的 OTLP 指标转发到 Prometheus，OTLP 日志转发到 Loki。
+# Go 服务（checkout/product-catalog）使用 otelslog，只导出 OTLP，不写 stdout；
+# Promtail 作为 stdout 日志（payment/frontend）的补充。录制查询统一用 service_name。
+#
+# Loki 3.5 对带 structured metadata 的 OTLP 日志有
+# "negative structured metadata bytes received" 的 bug；这里在导出前用 transform
+# 处理器清空 log attributes，并只保留 service.name / namespace / instance.id 三个
+# 资源属性，让 Loki 只把它们映射成索引标签。
+#
+# 注意：OTel Collector 合并多个 --config 时会 REPLACE 数组而不是追加，
+# metrics/logs pipeline 的 processors/exporters 必须重复基础层已有的配置。
+exporters:
+  otlp_http/prometheus:
+    endpoint: "http://prometheus:9090/api/v1/otlp"
+    tls:
+      insecure: true
+    sending_queue:
+      batch:
+  otlphttp/loki:
+    # 默认 logs 路径为 /v1/logs，最终请求 http://loki:3100/otlp/v1/logs
+    endpoint: "http://loki:3100/otlp"
+    tls:
+      insecure: true
+    sending_queue:
+      batch:
+
+processors:
+  transform/loki_clean:
+    error_mode: ignore
+    log_statements:
+      - context: resource
+        statements:
+          - keep_keys(attributes, ["service.name", "service.namespace", "service.instance.id"])
+      - context: log
+        statements:
+          - delete_matching_keys(attributes, ".*")
+
+service:
+  pipelines:
+    metrics:
+      exporters: [debug, otlp_http/prometheus]
+    logs:
+      processors: [resource_detection, memory_limiter, transform/sanitize_logs, transform/loki_clean]
+      exporters: [debug, otlphttp/loki]

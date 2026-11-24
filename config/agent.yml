@@ -1,0 +1,63 @@
+memory_db_path: storage/conversations.db
+
+router:
+  enabled: true
+  min_confidence: 0.35
+  validate_services: true
+
+# Agent 单轮循环护栏：工具预算 / 重复调用抑制 / LangGraph recursion_limit。
+# 达到 max_tool_calls 后，下一次模型调用会移除 tools 并注入收敛提示。
+agent_loop:
+  enabled: true
+  recursion_limit: 30
+  max_tool_calls: 8
+  suppress_duplicate_tool_calls: true
+
+# 多轮上下文治理：超过 trigger_tokens 时滚动摘要，保留最近 keep_messages 条。
+context:
+  enabled: true
+  trigger_tokens: 8000
+  keep_messages: 12
+  prompt_budget_tokens: 8000
+  summary_input_tokens: 6000
+  summary_max_chars: 1200
+  fact_card_max_chars: 600
+  fact_card_tool_preview_chars: 160
+  fact_card_max_tools: 6
+
+# 工具超时/重试：超时返回 [TOOL_TIMEOUT]，异常返回 [TOOL_ERROR] 文本
+tools:
+  timeout_seconds: 90
+  max_retries: 1
+  retry_backoff_seconds: 0.5
+
+# 遥测数据源：auto=有录制数据用回放，否则 fixture；replay/live/fixture 可强制
+# 修改后需重启进程
+data_source:
+  mode: auto
+  timezone: Asia/Shanghai
+  replay_dir: data/incidents
+  replay_incident: ""       # 为空时使用 window_end 最新的一条
+  live:
+    prometheus_url: http://localhost:9090
+    alertmanager_url: http://localhost:9093
+    loki_url: http://localhost:3100
+    timeout_seconds: 10
+    alert_label: service_name
+    loki_query_template: '{service_name="{{service}}"}'
+    changes_file: data/changes.jsonl
+    topology_file: deploy/topology.example.json
+    service_map: {}          # 例如 {order-service: checkoutservice}
+    metric_units:
+      cpu_usage: "%"
+      memory_usage: "%"
+      qps: "req/s"
+      rt: "ms"
+      error_rate: "%"
+    # 示例 PromQL，接入自己的环境时按实际指标名/标签调整
+    metric_queries:
+      cpu_usage: 'avg(rate(container_cpu_usage_seconds_total{service_name="{{service}}"}[5m])) * 100'
+      memory_usage: 'avg(container_memory_working_set_bytes{service_name="{{service}}"}) / avg(container_spec_memory_limit_bytes{service_name="{{service}}"}) * 100'
+      qps: 'sum(rate(http_server_request_duration_seconds_count{service_name="{{service}}"}[5m]))'
+      rt: 'histogram_quantile(0.95, sum(rate(http_server_request_duration_seconds_bucket{service_name="{{service}}"}[5m])) by (le)) * 1000'
+      error_rate: 'sum(rate(http_server_request_duration_seconds_count{service_name="{{service}}",http_response_status_code=~"5.."}[5m])) / sum(rate(http_server_request_duration_seconds_count{service_name="{{service}}"}[5m])) * 100'
