@@ -1,6 +1,5 @@
 import html
 import json
-import os
 import re
 import time
 import traceback
@@ -71,9 +70,14 @@ AVATARS = {
 # ----------------------------
 st.markdown("""
 <style>
-    /* 整体背景 */
+    /* 整体背景（DeepSeek 风格：通透白底 + 轻量蓝点缀） */
     .stApp {
-        background: #f7f7f8;
+        background: #FFFFFF;
+    }
+
+    html, body, [class*="css"] {
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI",
+            "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
     }
 
     [data-testid="stDecoration"] {
@@ -105,9 +109,9 @@ st.markdown("""
 
     /* 页面主体宽度 */
     .block-container {
-        max-width: 980px;
-        padding-top: 1.2rem;
-        padding-bottom: 2rem;
+        max-width: 860px;
+        padding-top: 1.4rem;
+        padding-bottom: 2.2rem;
     }
 
     html, body, [class*="css"] {
@@ -116,17 +120,18 @@ st.markdown("""
 
     /* 侧边栏 */
     section[data-testid="stSidebar"] {
-        background: #ececf1;
-        border-right: 1px solid #d9d9e3;
-        min-width: 290px !important;
-        max-width: 290px !important;
+        background: #F7F8FA;
+        border-right: 1px solid #EEF0F4;
+        min-width: 282px !important;
+        max-width: 282px !important;
     }
 
     .sidebar-title {
         font-size: 1.08rem;
         font-weight: 700;
-        color: #111827;
+        color: #1F2937;
         margin-bottom: 0.9rem;
+        letter-spacing: -0.01em;
     }
 
     /* 主标题区 */
@@ -154,12 +159,12 @@ st.markdown("""
 
     .badge {
         display: inline-block;
-        padding: 0.18rem 0.55rem;
+        padding: 0.18rem 0.6rem;
         border-radius: 999px;
-        background: #eef4ff;
-        color: #1e3a8a;
-        border: 1px solid #dbeafe;
-        font-size: 0.78rem;
+        background: #EEF3FF;
+        color: #4D6BFE;
+        border: 1px solid #DCE5FF;
+        font-size: 0.76rem;
         font-weight: 600;
     }
 
@@ -169,9 +174,9 @@ st.markdown("""
         padding: 0.02rem 0.4rem;
         margin: 0 0.1rem;
         border-radius: 999px;
-        background: #eef4ff;
-        border: 1px solid #dbeafe;
-        color: #1d4ed8;
+        background: #EEF3FF;
+        border: 1px solid #DCE5FF;
+        color: #4D6BFE;
         font-size: 0.76rem;
         font-weight: 600;
         line-height: 1.3;
@@ -294,8 +299,8 @@ st.markdown("""
     }
 
     section[data-testid="stSidebar"] div.stButton > button:hover {
-        background: #ffffff;
-        border-color: #bfc5cf;
+        background: #ECEFF5;
+        border-color: transparent;
     }
 
     /* 会话行：标题占满剩余宽度，右侧固定 36px 菜单 */
@@ -390,18 +395,18 @@ st.markdown("""
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
-        color: #111827;
+        color: #3B5BDB;
         font-size: 0.9rem;
         font-weight: 600;
-        background: #ffffff;
-        border: 1px solid #bfc5cf;
+        background: #EEF3FF;
+        border: 1px solid transparent;
         border-radius: 10px;
         padding: 0.45rem 0.6rem;
     }
     section[data-testid="stSidebar"]
     div[class*="st-key-conv_row_"]:has(.active-history) {
-        background: #ffffff;
-        border: 1px solid #bfc5cf;
+        background: #EEF3FF;
+        border: 1px solid transparent;
         border-radius: 10px;
         padding: 0.2rem 0.3rem;
     }
@@ -470,6 +475,430 @@ st.markdown("""
         font-size: 0.88rem;
         color: #6b7280;
         margin-bottom: 0.8rem;
+    }
+    /* =========================================================
+       DeepSeek 网页问答风格增强（2026-12-15）
+       ========================================================= */
+
+    /* 页面底部与聊天输入区 */
+    [data-testid="stAppViewContainer"] {
+        background: #FFFFFF;
+    }
+    [data-testid="stBottom"] {
+        background: linear-gradient(
+            180deg,
+            rgba(255, 255, 255, 0) 0%,
+            #FFFFFF 16%,
+            #FFFFFF 100%
+        );
+    }
+    [data-testid="stBottom"] > div {
+        background: transparent;
+    }
+    [data-testid="stBottomBlockContainer"] {
+        max-width: 860px;
+        padding-bottom: 1.05rem;
+    }
+    [data-testid="stBottomBlockContainer"]::after {
+        content: "内容由 AI 生成，仅供参考";
+        display: block;
+        text-align: center;
+        font-size: 0.72rem;
+        color: #A0A6B1;
+        margin-top: 0.42rem;
+        letter-spacing: 0.01em;
+    }
+    [data-testid="stBottomBlockContainer"] .stChatInputContainer {
+        background: transparent !important;
+    }
+    [data-testid="stChatInput"] {
+        background: #FFFFFF !important;
+        border: 1px solid #E5E7EB !important;
+        border-radius: 24px !important;
+        box-shadow: 0 6px 24px rgba(15, 23, 42, 0.07) !important;
+        padding: 0.32rem 0.42rem !important;
+    }
+    [data-testid="stChatInput"]:focus-within {
+        border-color: #B9C8FF !important;
+        box-shadow: 0 6px 28px rgba(77, 107, 254, 0.14) !important;
+    }
+    [data-testid="stChatInput"] > div {
+        background: transparent !important;
+    }
+    [data-testid="stChatInputTextArea"] {
+        background: transparent !important;
+        color: #1F2937 !important;
+        font-size: 0.95rem !important;
+        line-height: 1.55 !important;
+        padding: 0.42rem 0.5rem !important;
+    }
+    [data-testid="stChatInputTextArea"]::placeholder {
+        color: #9CA3AF !important;
+    }
+    [data-testid="stChatInputSubmitButton"] {
+        background: #4D6BFE !important;
+        color: #FFFFFF !important;
+        border: none !important;
+        border-radius: 50% !important;
+        width: 2.05rem !important;
+        height: 2.05rem !important;
+        min-width: 2.05rem !important;
+        min-height: 2.05rem !important;
+        box-shadow: 0 2px 8px rgba(77, 107, 254, 0.28) !important;
+    }
+    [data-testid="stChatInputSubmitButton"]:hover {
+        background: #3B5BDB !important;
+    }
+    [data-testid="stChatInputSubmitButton"] svg {
+        fill: #FFFFFF !important;
+    }
+
+    /* 欢迎页 */
+    .welcome-hero {
+        text-align: center;
+        padding: 7vh 0 1.1rem;
+    }
+    .welcome-mark {
+        width: 54px;
+        height: 54px;
+        line-height: 54px;
+        margin: 0 auto 0.9rem;
+        border-radius: 18px;
+        background: linear-gradient(135deg, #4D6BFE, #7B93FF);
+        color: #FFFFFF;
+        font-size: 1.65rem;
+        box-shadow: 0 10px 28px rgba(77, 107, 254, 0.22);
+    }
+    .welcome-hero .main-title {
+        font-size: 1.85rem;
+        margin-bottom: 0.35rem;
+    }
+    .welcome-hero .sub-title {
+        margin: 0 auto 0.55rem;
+        max-width: 620px;
+    }
+    .welcome-hero .brand-badges {
+        justify-content: center;
+        margin-bottom: 1.25rem;
+    }
+    .welcome-hero .empty-title {
+        font-size: 1.28rem;
+        font-weight: 650;
+        margin: 0.15rem 0 0.35rem;
+        color: #1F2937;
+    }
+    .welcome-hero .empty-desc {
+        font-size: 0.92rem;
+        color: #8A909C;
+        line-height: 1.6;
+    }
+    .empty-wrap {
+        padding-top: 0;
+    }
+
+    /* 欢迎页能力卡片 */
+    div[data-testid="stVerticalBlockBorderWrapper"]:has(
+        div[class*="st-key-quick_q_"]
+    ) {
+        border: 1px solid #EEF0F4 !important;
+        border-radius: 16px !important;
+        background: #FFFFFF !important;
+        padding: 0.55rem 0.7rem 0.35rem !important;
+        box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+        transition: border-color 0.15s ease, box-shadow 0.15s ease,
+            transform 0.15s ease;
+    }
+    div[data-testid="stVerticalBlockBorderWrapper"]:has(
+        div[class*="st-key-quick_q_"]
+    ):hover {
+        border-color: #BFD0FF !important;
+        box-shadow: 0 8px 24px rgba(77, 107, 254, 0.10);
+        transform: translateY(-1px);
+    }
+    div[class*="st-key-quick_card_"] h4 {
+        font-size: 0.95rem !important;
+        font-weight: 650 !important;
+        color: #1F2937;
+        margin-bottom: 0.08rem !important;
+    }
+    div[class*="st-key-quick_card_"] [data-testid="stCaptionContainer"] {
+        color: #8A909C;
+        font-size: 0.78rem;
+    }
+    div[class*="st-key-quick_q_"] button {
+        width: 100% !important;
+        min-height: auto !important;
+        margin: 0 !important;
+        padding: 0.25rem 0.1rem 0.28rem !important;
+        justify-content: flex-start !important;
+        text-align: left !important;
+        border: none !important;
+        border-radius: 8px !important;
+        background: transparent !important;
+        box-shadow: none !important;
+        color: #5B6472 !important;
+        font-size: 0.84rem !important;
+        font-weight: 500 !important;
+    }
+    div[class*="st-key-quick_q_"] button:hover {
+        color: #4D6BFE !important;
+        background: transparent !important;
+    }
+
+    /* 聊天顶部紧凑标题条 */
+    .chat-topbar {
+        display: flex;
+        align-items: center;
+        gap: 0.55rem;
+        padding: 0.1rem 0 0.8rem;
+        margin-bottom: 0.35rem;
+        border-bottom: 1px solid #F1F3F6;
+    }
+    .chat-topbar-brand {
+        font-size: 0.92rem;
+        font-weight: 700;
+        color: #1F2937;
+        letter-spacing: -0.01em;
+    }
+    .chat-topbar-model {
+        font-size: 0.72rem;
+        font-weight: 600;
+        color: #4D6BFE;
+        background: #EEF3FF;
+        border: 1px solid #DCE5FF;
+        border-radius: 999px;
+        padding: 0.12rem 0.5rem;
+    }
+    .stApp:has(.deepseek-chat-mode) .block-container {
+        padding-top: 0.85rem;
+    }
+
+    /* 消息区：统一去掉 Streamlit 默认气泡感 */
+    div[data-testid="stChatMessage"] {
+        background: transparent !important;
+        border: none !important;
+        padding: 0.32rem 0 !important;
+        gap: 0.68rem;
+        align-items: flex-start;
+    }
+    /* 用户消息：右侧浅蓝圆角气泡，隐藏头像 */
+    div[class*="st-key-msg_user_"] div[data-testid="stChatMessageAvatarCustom"],
+    div[class*="st-key-msg_user_"] div[data-testid="stChatMessageAvatarUser"],
+    div[class*="st-key-msg_user_"] div[data-testid="stChatMessageAvatarImage"],
+    div[class*="st-key-msg_live_user"] div[data-testid="stChatMessageAvatarCustom"],
+    div[class*="st-key-msg_live_user"] div[data-testid="stChatMessageAvatarUser"],
+    div[class*="st-key-msg_live_user"] div[data-testid="stChatMessageAvatarImage"] {
+        display: none !important;
+    }
+    div[class*="st-key-msg_user_"] div[data-testid="stChatMessage"],
+    div[class*="st-key-msg_live_user"] div[data-testid="stChatMessage"] {
+        justify-content: flex-end;
+        gap: 0;
+    }
+    div[class*="st-key-msg_user_"] div[data-testid="stChatMessageContent"],
+    div[class*="st-key-msg_live_user"] div[data-testid="stChatMessageContent"] {
+        flex: 0 1 auto !important;
+        flex-grow: 0 !important;
+        width: fit-content !important;
+        max-width: 78% !important;
+        min-width: 0 !important;
+        margin: 0 0 0 auto !important;
+        background: #EFF4FF;
+        color: #1F2937;
+        border: 1px solid #E1EAFF;
+        border-radius: 18px !important;
+        padding: 9px 15px !important;
+        line-height: 1.65;
+        font-size: 0.95rem;
+        text-align: left;
+        box-shadow: 0 1px 2px rgba(77, 107, 254, 0.05);
+        align-self: center;
+    }
+    div[class*="st-key-msg_user_"] div[data-testid="stChatMessageContent"]
+    [data-testid="stMarkdown"],
+    div[class*="st-key-msg_user_"] div[data-testid="stChatMessageContent"]
+    [data-testid="stMarkdownContainer"],
+    div[class*="st-key-msg_live_user"]
+    div[data-testid="stChatMessageContent"] [data-testid="stMarkdown"],
+    div[class*="st-key-msg_live_user"]
+    div[data-testid="stChatMessageContent"]
+    [data-testid="stMarkdownContainer"] {
+        width: auto !important;
+        max-width: 100% !important;
+        margin: 0 !important;
+        padding: 0 !important;
+    }
+    div[class*="st-key-msg_user_"] div[data-testid="stChatMessageContent"] p,
+    div[class*="st-key-msg_live_user"] div[data-testid="stChatMessageContent"] p {
+        margin: 0 !important;
+    }
+    /* 助手消息：左侧无气泡正文 + 小圆角 logo */
+    div[class*="st-key-msg_assistant_"] div[data-testid="stChatMessageAvatarCustom"],
+    div[class*="st-key-msg_assistant_"] div[data-testid="stChatMessageAvatarAssistant"],
+    div[class*="st-key-msg_assistant_"] div[data-testid="stChatMessageAvatarImage"],
+    div[class*="st-key-msg_live_assistant"]
+    div[data-testid="stChatMessageAvatarCustom"],
+    div[class*="st-key-msg_live_assistant"]
+    div[data-testid="stChatMessageAvatarAssistant"],
+    div[class*="st-key-msg_live_assistant"]
+    div[data-testid="stChatMessageAvatarImage"] {
+        width: 1.9rem !important;
+        height: 1.9rem !important;
+        min-width: 1.9rem !important;
+        border-radius: 50% !important;
+        overflow: hidden;
+        border: 1px solid #E6E9F2;
+        background: #FFFFFF;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        margin-top: 0.15rem;
+        box-shadow: 0 1px 4px rgba(15, 23, 42, 0.08);
+    }
+    div[class*="st-key-msg_assistant_"]
+    div[data-testid="stChatMessageAvatarCustom"] img,
+    div[class*="st-key-msg_assistant_"]
+    div[data-testid="stChatMessageAvatarImage"] img,
+    div[class*="st-key-msg_live_assistant"]
+    div[data-testid="stChatMessageAvatarCustom"] img,
+    div[class*="st-key-msg_live_assistant"]
+    div[data-testid="stChatMessageAvatarImage"] img {
+        object-fit: contain;
+    }
+    div[class*="st-key-msg_assistant_"] div[data-testid="stChatMessageContent"],
+    div[class*="st-key-msg_live_assistant"]
+    div[data-testid="stChatMessageContent"] {
+        flex: 1 1 auto !important;
+        width: auto !important;
+        max-width: 100% !important;
+        min-width: 0 !important;
+        margin: 0 !important;
+        background: transparent !important;
+        border: none !important;
+        padding: 0 !important;
+        box-shadow: none !important;
+        color: #1F2937;
+        font-size: 0.95rem;
+        line-height: 1.78;
+    }
+    div[data-testid="stChatMessageContent"] .stMarkdown p {
+        margin-bottom: 0.62rem;
+    }
+    div[data-testid="stChatMessageContent"] code {
+        background: #F4F5F7;
+        border-radius: 6px;
+        padding: 0.08rem 0.3rem;
+        font-size: 0.86em;
+    }
+    div[data-testid="stChatMessageContent"] pre {
+        border: 1px solid #EEF0F4 !important;
+        border-radius: 14px !important;
+        background: #F8F9FB !important;
+    }
+    /* 回答反馈与折叠区（轨迹/参考资料） */
+    div[data-testid="stFeedback"] {
+        margin: 0.45rem 0 0.15rem !important;
+        opacity: 0.78;
+    }
+    div[data-testid="stFeedback"] button {
+        border-radius: 8px !important;
+        padding: 0.12rem !important;
+    }
+    div[class*="st-key-msg_assistant_"] div[data-testid="stExpander"],
+    div[class*="st-key-msg_live_assistant"] div[data-testid="stExpander"] {
+        border: 1px solid #EEF0F4 !important;
+        border-radius: 14px !important;
+        background: #F9FAFC !important;
+        margin-top: 0.5rem;
+        overflow: hidden;
+    }
+    div[class*="st-key-msg_assistant_"]
+    div[data-testid="stExpander"] summary,
+    div[class*="st-key-msg_live_assistant"]
+    div[data-testid="stExpander"] summary {
+        font-size: 0.83rem !important;
+        color: #6B7280 !important;
+    }
+    div[data-testid="stStatusWidget"] {
+        border: 1px solid #EEF0F4 !important;
+        border-radius: 14px !important;
+        background: #F9FAFC !important;
+    }
+
+    /* 侧边栏 DeepSeek 风格细节 */
+    section[data-testid="stSidebar"] hr {
+        margin: 0.7rem 0 0.65rem;
+        border-color: #E9ECF2;
+    }
+    section[data-testid="stSidebar"] div[class*="st-key-new_chat_btn"] button {
+        background: #4D6BFE !important;
+        color: #FFFFFF !important;
+        border: none !important;
+        border-radius: 14px !important;
+        font-weight: 600 !important;
+        min-height: 44px !important;
+        padding: 0.55rem 0.85rem !important;
+        box-shadow: 0 4px 14px rgba(77, 107, 254, 0.18) !important;
+    }
+    section[data-testid="stSidebar"]
+    div[class*="st-key-new_chat_btn"] button:hover {
+        background: #3B5BDB !important;
+        color: #FFFFFF !important;
+    }
+    section[data-testid="stSidebar"] div[data-testid="stTextInput"] input {
+        background: #F0F2F6 !important;
+        border: 1px solid transparent !important;
+        border-radius: 10px !important;
+        color: #374151 !important;
+        font-size: 0.86rem !important;
+        padding: 0.42rem 0.65rem !important;
+    }
+    section[data-testid="stSidebar"] div[data-testid="stTextInput"] input:focus {
+        background: #FFFFFF !important;
+        border-color: #C7D5FF !important;
+        box-shadow: 0 0 0 3px rgba(77, 107, 254, 0.10) !important;
+    }
+    section[data-testid="stSidebar"]
+    div[class*="st-key-history_"] button:hover {
+        background: #ECEFF5 !important;
+    }
+    .history-tip {
+        font-size: 0.72rem;
+        color: #A0A6B1;
+        line-height: 1.45;
+        margin-top: 0.7rem;
+    }
+    .sidebar-footer {
+        display: flex;
+        align-items: center;
+        gap: 0.6rem;
+        margin-top: 1rem;
+        padding: 0.68rem 0.35rem 0.1rem;
+        border-top: 1px solid #E9ECF2;
+    }
+    .sidebar-avatar {
+        width: 1.9rem;
+        height: 1.9rem;
+        min-width: 1.9rem;
+        border-radius: 50%;
+        background: linear-gradient(135deg, #4D6BFE, #7B93FF);
+        color: #FFFFFF;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 0.82rem;
+        font-weight: 700;
+    }
+    .sidebar-user-name {
+        font-size: 0.84rem;
+        font-weight: 600;
+        color: #374151;
+        line-height: 1.2;
+    }
+    .sidebar-user-meta {
+        font-size: 0.72rem;
+        color: #9CA3AF;
+        margin-top: 0.12rem;
     }
 </style>
 """, unsafe_allow_html=True)
@@ -893,7 +1322,6 @@ def render_feedback(message: dict) -> None:
     stored = message.get("feedback")
     if stored not in ("up", "down"):
         stored = None
-    st.caption("这个回答有帮助吗？")
     value = st.feedback(
         "thumbs",
         key=f"feedback_{message_id}",
@@ -904,22 +1332,26 @@ def render_feedback(message: dict) -> None:
         store.set_message_feedback(message_id, selected)
 
 
-def render_message(message: dict) -> None:
+def render_message(message: dict, *, index: int | None = None) -> None:
     role = message.get("role", "assistant")
     events = message.get("events") or []
-    with st.chat_message(role, avatar=AVATARS.get(role)):
-        content = message.get("content", "")
-        if role != "assistant":
-            st.markdown(content)
-            return
+    message_key = message.get("id")
+    if message_key is None:
+        message_key = index if index is not None else uuid.uuid4().hex[:8]
+    with st.container(key=f"msg_{role}_{message_key}"):
+        with st.chat_message(role, avatar=AVATARS.get(role)):
+            content = message.get("content", "")
+            if role != "assistant":
+                st.markdown(content)
+                return
 
-        sources = collect_sources(events)
-        if sources:
-            content = strip_model_sources_block(content)
-        st.markdown(style_citations(content), unsafe_allow_html=True)
-        render_feedback(message)
-        render_references(sources)
-        render_trace(events)
+            sources = collect_sources(events)
+            if sources:
+                content = strip_model_sources_block(content)
+            st.markdown(style_citations(content), unsafe_allow_html=True)
+            render_feedback(message)
+            render_references(sources)
+            render_trace(events)
 
 
 # ----------------------------
@@ -1147,6 +1579,18 @@ with st.sidebar:
         "</div>",
         unsafe_allow_html=True,
     )
+    st.markdown(
+        """
+        <div class="sidebar-footer">
+            <div class="sidebar-avatar">O</div>
+            <div class="sidebar-user">
+                <div class="sidebar-user-name">本地工作区</div>
+                <div class="sidebar-user-meta">OpsPilot · Local</div>
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
 
 
 # ----------------------------
@@ -1155,26 +1599,21 @@ with st.sidebar:
 current_conv = get_current_conversation()
 messages = current_conv["messages"] if current_conv else []
 
-st.markdown(
-    """
-    <div class="main-title">OpsPilot · 企业 AIOps 智能体</div>
-    <div class="sub-title">
-        面向运维知识问答、故障分析、运行报告与拓扑影响评估的智能助手。
-    </div>
-    <div class="brand-badges">
-        <span class="badge">DeepSeek Flash</span>
-        <span class="badge">LangGraph Router</span>
-        <span class="badge">RAG + Rerank</span>
-    </div>
-    """,
-    unsafe_allow_html=True
-)
-
 if len(messages) == 0:
     st.markdown(
         """
-        <div class="empty-wrap">
-            <div class="empty-title">今天想分析什么问题？</div>
+        <div class="welcome-hero">
+            <div class="welcome-mark">✦</div>
+            <div class="main-title">OpsPilot · 企业 AIOps 智能体</div>
+            <div class="sub-title">
+                面向运维知识问答、故障分析、运行报告与拓扑影响评估的智能助手。
+            </div>
+            <div class="brand-badges">
+                <span class="badge">DeepSeek Flash</span>
+                <span class="badge">LangGraph Router</span>
+                <span class="badge">RAG + Rerank</span>
+            </div>
+            <div class="empty-title">有什么可以帮你？</div>
             <div class="empty-desc">
                 选择下方能力卡片，或直接在输入框描述你的运维问题。
             </div>
@@ -1215,19 +1654,30 @@ if len(messages) == 0:
         capabilities
     ):
         with card_columns[index % 2]:
-            with st.container(border=True):
+            with st.container(border=True, key=f"quick_card_{index + 1}"):
                 st.markdown(f"#### {icon} {title}")
                 st.caption(description)
                 if st.button(example_prompt, key=f"quick_q_{index + 1}"):
                     st.session_state["pending_prompt"] = example_prompt
                     st.rerun()
+else:
+    st.markdown(
+        """
+        <div class="deepseek-chat-mode"></div>
+        <div class="chat-topbar">
+            <span class="chat-topbar-brand">OpsPilot</span>
+            <span class="chat-topbar-model">DeepSeek Flash</span>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
 
 
 # ----------------------------
 # 展示当前会话消息
 # ----------------------------
-for message in messages:
-    render_message(message)
+for message_index, message in enumerate(messages):
+    render_message(message, index=message_index)
 
 
 # ----------------------------
@@ -1261,145 +1711,147 @@ if prompt:
     pending_tool_starts: dict[str, list[float]] = {}
     live_sources: list[dict] = []
 
-    with st.chat_message("user", avatar=AVATARS["user"]):
-        st.markdown(prompt)
+    with st.container(key="msg_live_user"):
+        with st.chat_message("user", avatar=AVATARS["user"]):
+            st.markdown(prompt)
 
-    with st.chat_message("assistant", avatar=AVATARS["assistant"]):
-        status = st.status("正在分析…", expanded=True)
-        placeholder = st.empty()
-        full_response = ""
+    with st.container(key="msg_live_assistant"):
+        with st.chat_message("assistant", avatar=AVATARS["assistant"]):
+            status = st.status("正在分析…", expanded=True)
+            placeholder = st.empty()
+            full_response = ""
 
-        try:
-            with trace_context(trace_id, conversation_id, user_id="local"):
-                for event in agent.execute_stream_events(
-                    prompt,
-                    thread_id=conversation_id,
-                    entrypoint="streamlit",
-                    trace_id=trace_id,
-                    tags=["streamlit", "stream"],
-                    metadata={
-                        "service": infer_service_hint(prompt),
-                        "intent": infer_intent_hint(prompt),
-                    },
-                ):
-                    event_type = event["type"]
+            try:
+                with trace_context(trace_id, conversation_id, user_id="local"):
+                    for event in agent.execute_stream_events(
+                        prompt,
+                        thread_id=conversation_id,
+                        entrypoint="streamlit",
+                        trace_id=trace_id,
+                        tags=["streamlit", "stream"],
+                        metadata={
+                            "service": infer_service_hint(prompt),
+                            "intent": infer_intent_hint(prompt),
+                        },
+                    ):
+                        event_type = event["type"]
 
-                    if event_type == "token":
-                        full_response += event["content"]
-                        placeholder.markdown(full_response + "▌")
+                        if event_type == "token":
+                            full_response += event["content"]
+                            placeholder.markdown(full_response + "▌")
 
-                    elif event_type == "route":
-                        intent = event.get("intent")
-                        pending_intent = event.get("pending_intent")
-                        service_name = event.get("service_name")
-                        time_range = event.get("time_range")
+                        elif event_type == "route":
+                            intent = event.get("intent")
+                            pending_intent = event.get("pending_intent")
+                            service_name = event.get("service_name")
+                            time_range = event.get("time_range")
 
-                        _append_trace(
-                            trace_events,
-                            {
-                                "type": "route",
-                                "intent": intent,
-                                "pending_intent": pending_intent,
-                                "service_name": service_name,
-                                "time_range": time_range,
-                                "ts_ms": _now_ms(),
-                            },
-                        )
-                        status.write(
-                            f"意图：{intent_label(intent, pending_intent)}"
-                            f" · 服务：{service_name or '未指定'}"
-                            f" · 时间：{time_range or '未指定'}"
-                        )
+                            _append_trace(
+                                trace_events,
+                                {
+                                    "type": "route",
+                                    "intent": intent,
+                                    "pending_intent": pending_intent,
+                                    "service_name": service_name,
+                                    "time_range": time_range,
+                                    "ts_ms": _now_ms(),
+                                },
+                            )
+                            status.write(
+                                f"意图：{intent_label(intent, pending_intent)}"
+                                f" · 服务：{service_name or '未指定'}"
+                                f" · 时间：{time_range or '未指定'}"
+                            )
 
-                    elif event_type == "tool_start":
-                        name = event.get("name") or "unknown_tool"
-                        label = TOOL_LABELS.get(name, name)
-                        pending_tool_starts.setdefault(name, []).append(
-                            time.perf_counter()
-                        )
-                        _append_trace(
-                            trace_events,
-                            {
-                                "type": "tool_start",
+                        elif event_type == "tool_start":
+                            name = event.get("name") or "unknown_tool"
+                            label = TOOL_LABELS.get(name, name)
+                            pending_tool_starts.setdefault(name, []).append(
+                                time.perf_counter()
+                            )
+                            _append_trace(
+                                trace_events,
+                                {
+                                    "type": "tool_start",
+                                    "name": name,
+                                    "label": label,
+                                    "ts_ms": _now_ms(),
+                                },
+                            )
+                            status.write(f"正在调用：{label}")
+
+                        elif event_type == "tool_end":
+                            name = event.get("name") or "unknown_tool"
+                            label = TOOL_LABELS.get(name, name)
+                            starts = pending_tool_starts.get(name)
+                            started = starts.pop() if starts else None
+                            elapsed_ms = (
+                                int((time.perf_counter() - started) * 1000)
+                                if started is not None
+                                else None
+                            )
+                            ok = bool(event.get("ok"))
+                            skipped = bool(event.get("skipped"))
+
+                            tool_event = {
+                                "type": "tool_end",
                                 "name": name,
                                 "label": label,
+                                "ok": ok,
+                                "skipped": skipped,
                                 "ts_ms": _now_ms(),
-                            },
-                        )
-                        status.write(f"正在调用：{label}")
+                            }
+                            if elapsed_ms is not None:
+                                tool_event["elapsed_ms"] = elapsed_ms
+                            sources = normalize_sources(event.get("sources"))
+                            if sources:
+                                tool_event["sources"] = sources
+                                live_sources = normalize_sources(
+                                    live_sources + sources
+                                )
+                            _append_trace(trace_events, tool_event)
 
-                    elif event_type == "tool_end":
-                        name = event.get("name") or "unknown_tool"
-                        label = TOOL_LABELS.get(name, name)
-                        starts = pending_tool_starts.get(name)
-                        started = starts.pop() if starts else None
-                        elapsed_ms = (
-                            int((time.perf_counter() - started) * 1000)
-                            if started is not None
-                            else None
-                        )
-                        ok = bool(event.get("ok"))
-                        skipped = bool(event.get("skipped"))
-
-                        tool_event = {
-                            "type": "tool_end",
-                            "name": name,
-                            "label": label,
-                            "ok": ok,
-                            "skipped": skipped,
-                            "ts_ms": _now_ms(),
-                        }
-                        if elapsed_ms is not None:
-                            tool_event["elapsed_ms"] = elapsed_ms
-                        sources = normalize_sources(event.get("sources"))
-                        if sources:
-                            tool_event["sources"] = sources
-                            live_sources = normalize_sources(
-                                live_sources + sources
+                            elapsed_text = (
+                                f"（{elapsed_ms} ms）"
+                                if elapsed_ms is not None
+                                else ""
                             )
-                        _append_trace(trace_events, tool_event)
+                            status.write(
+                                f"{'已跳过（循环护栏）' if skipped else ('完成' if ok else '失败')}"
+                                f"：{label}{elapsed_text}"
+                            )
 
-                        elapsed_text = (
-                            f"（{elapsed_ms} ms）"
-                            if elapsed_ms is not None
-                            else ""
-                        )
-                        status.write(
-                            f"{'已跳过（循环护栏）' if skipped else ('完成' if ok else '失败')}"
-                            f"：{label}{elapsed_text}"
-                        )
+                        elif event_type == "final":
+                            if event.get("content"):
+                                full_response = event["content"]
 
-                    elif event_type == "final":
-                        if event.get("content"):
-                            full_response = event["content"]
+                if not full_response.strip():
+                    full_response = "（模型未返回文本，请重试或查看日志）"
 
-            if not full_response.strip():
-                full_response = "（模型未返回文本，请重试或查看日志）"
+                final_content = full_response
+                if live_sources:
+                    final_content = strip_model_sources_block(final_content)
+                placeholder.markdown(
+                    style_citations(final_content),
+                    unsafe_allow_html=True,
+                )
+                render_references(live_sources)
+                status.update(label="分析完成", state="complete", expanded=False)
 
-            final_content = full_response
-            if live_sources:
-                final_content = strip_model_sources_block(final_content)
-            placeholder.markdown(
-                style_citations(final_content),
-                unsafe_allow_html=True,
-            )
-            render_references(live_sources)
-            status.update(label="分析完成", state="complete", expanded=False)
-
-        except Exception as e:
-            traceback.print_exc()
-            _append_trace(
-                trace_events,
-                {
-                    "type": "error",
-                    "error_type": type(e).__name__,
-                    "message": str(e)[:MAX_TRACE_ERROR_CHARS],
-                    "ts_ms": _now_ms(),
-                },
-            )
-            full_response = f"系统运行出错：{type(e).__name__}: {str(e)}"
-            placeholder.error(full_response)
-            status.update(label="分析失败", state="error")
+            except Exception as e:
+                traceback.print_exc()
+                _append_trace(
+                    trace_events,
+                    {
+                        "type": "error",
+                        "error_type": type(e).__name__,
+                        "message": str(e)[:MAX_TRACE_ERROR_CHARS],
+                        "ts_ms": _now_ms(),
+                    },
+                )
+                full_response = f"系统运行出错：{type(e).__name__}: {str(e)}"
+                placeholder.error(full_response)
+                status.update(label="分析失败", state="error")
 
     events_json = serialize_trace(trace_events)
     store.add_message(

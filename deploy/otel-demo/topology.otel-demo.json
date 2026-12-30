@@ -3,14 +3,14 @@
     "role": "frontend / Envoy 入口",
     "backend_service": "frontend",
     "upstream": [],
-    "downstream": ["order-service", "inventory-service"],
+    "downstream": ["order-service", "inventory-service", "user-service"],
     "middleware": ["Envoy"]
   },
   "order-service": {
     "role": "checkout 下单编排",
     "backend_service": "checkout",
     "upstream": ["gateway-service"],
-    "downstream": ["payment-service", "inventory-service"],
+    "downstream": ["payment-service", "inventory-service", "user-service"],
     "middleware": ["Valkey(cart)"]
   },
   "payment-service": {
@@ -26,5 +26,12 @@
     "upstream": ["order-service", "gateway-service"],
     "downstream": [],
     "middleware": ["PostgreSQL"]
+  },
+  "user-service": {
+    "role": "cart 购物车服务（映射 user-service）",
+    "backend_service": "cart",
+    "upstream": ["gateway-service", "order-service"],
+    "downstream": [],
+    "middleware": ["Valkey(cart)"]
   }
 }

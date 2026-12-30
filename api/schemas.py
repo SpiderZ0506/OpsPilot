@@ -13,7 +13,11 @@ class ChatRequest(BaseModel):
         default=None,
         description="已有会话 id；为空时自动创建新会话",
     )
-    user_id: str = Field(default="local", description="用户标识，仅用于日志/trace")
+    user_id: str | None = Field(
+        default=None,
+        deprecated=True,
+        description="兼容旧客户端；此字段被忽略，身份完全由 Bearer token 决定",
+    )
     metadata: dict[str, Any] = Field(
         default_factory=dict,
         description="额外的 trace metadata，例如 service / intent",
@@ -51,3 +55,24 @@ class ConversationSummary(BaseModel):
 
 class ConversationDetail(ConversationSummary):
     messages: list[MessageOut] = Field(default_factory=list)
+
+
+class RunSummary(BaseModel):
+    id: str
+    conversation_id: str
+    status: str
+    trace_id: str
+    result: str | None = None
+    error: str | None = None
+    cancel_requested: bool
+    created_at: str
+    started_at: str | None = None
+    finished_at: str | None = None
+
+
+class RunCreated(BaseModel):
+    run_id: str
+    conversation_id: str
+    status: str
+    trace_id: str
+    events_url: str

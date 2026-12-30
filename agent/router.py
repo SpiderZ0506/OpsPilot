@@ -413,10 +413,15 @@ def heuristic_decision(query: str) -> RouteDecision:
     def has(words: tuple[str, ...]) -> bool:
         return any(word.lower() in lowered for word in words)
 
-    # 顺序即优先级：out_of_scope -> topology -> report -> knowledge -> incident
+    # Incident closure needs topology too, so diagnosis/change intent outranks pure topology.
     if has(("天气", "写诗", "写一首诗", "笑话", "菜谱", "西红柿炒鸡蛋",
             "你好", "您好", "你是谁", "你能做什么", "介绍一下", "闲聊")):
         intent = "out_of_scope"
+    elif (
+        has(("变更", "回滚", "回退", "根因", "复盘", "闭环"))
+        and has(("故障", "异常", "告警", "错误", "支付链路", "下单链路"))
+    ):
+        intent = "incident_analysis"
     elif has(("拓扑", "上下游", "上游", "下游", "依赖", "影响范围",
               "影响哪些", "会影响", "影响扩散")):
         intent = "topology_impact"

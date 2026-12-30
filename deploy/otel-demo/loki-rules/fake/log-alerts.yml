@@ -24,7 +24,7 @@ groups:
           sum(
             count_over_time(
               {service_name=~"checkout|frontend"}
-              |~ "(?i)badaddress|connection refused|code = unavailable|could not connect|failed to place order"
+              |~ "(?i)name resolver error|produced zero addresses|badaddress"
               [2m]
             )
           ) > 0
@@ -50,3 +50,19 @@ groups:
         annotations:
           summary: "inventory-service 日志显示商品表锁竞争"
           description: "最近 2 分钟出现 {{ $value }} 条 lock contention 日志。"
+
+      - alert: CartFailureLogs
+        expr: |
+          sum(
+            count_over_time(
+              {service_name="cart"} |~ "(?i)can't access cart storage|wasn't able to connect to redis|badhost|failedprecondition"
+              [2m]
+            )
+          ) > 0
+        for: 1m
+        labels:
+          severity: critical
+          service_name: cart
+        annotations:
+          summary: "user-service/cart 日志出现购物车存储访问失败"
+          description: "最近 2 分钟出现 {{ $value }} 条 cart 访问存储失败日志。"

@@ -22,7 +22,7 @@ from pathlib import Path
 from utils.path_tool import get_abs_path
 
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 
 def _utc_now() -> str:
@@ -63,7 +63,10 @@ def resolve_memory_db_path(db_path: str | None = None) -> str:
 
 
 class ConversationStore:
-    """会话与消息的 SQLite 存储（单连接 + RLock）。"""
+    """会话与消息存储；owner_id=None 仅访问历史/本地 Streamlit 会话。
+
+    API 必须显式传入已认证的 owner_id。省略 owner_id 不授予全库权限。
+    """
 
     def __init__(self, db_path: str | None = None) -> None:
         self._db_path = resolve_memory_db_path(db_path)
@@ -91,7 +94,8 @@ class ConversationStore:
                 title TEXT NOT NULL,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
-                pinned INTEGER NOT NULL DEFAULT 0
+                pinned INTEGER NOT NULL DEFAULT 0,
+                owner_id TEXT
             );
 
             CREATE TABLE IF NOT EXISTS messages (
@@ -115,6 +119,11 @@ class ConversationStore:
         self._migrate_messages_events_column()
         self._migrate_messages_feedback_column()
         self._migrate_conversations_pinned_column()
+        self._migrate_conversations_owner_column()
+        self._conn.execute(
+            """CREATE INDEX IF NOT EXISTS idx_conversations_owner_updated
+               ON conversations(owner_id, pinned DESC, updated_at DESC)"""
+        )
         version = self._conn.execute("PRAGMA user_version").fetchone()[0]
         if version < SCHEMA_VERSION:
             self._conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
@@ -174,19 +183,42 @@ class ConversationStore:
             if "duplicate column name" not in str(exc).lower():
                 raise
 
+    def _migrate_conversations_owner_column(self) -> None:
+        """给 API 多租户隔离增加所有者列；历史会话保持 NULL。"""
+        assert self._conn is not None
+        columns = {
+            row["name"]
+            for row in self._conn.execute(
+                "PRAGMA table_info(conversations)"
+            )
+        }
+        if "owner_id" in columns:
+            return
+        try:
+            self._conn.execute("ALTER TABLE conversations ADD COLUMN owner_id TEXT")
+        except sqlite3.OperationalError as exc:
+            if "duplicate column name" not in str(exc).lower():
+                raise
+
     # ------------------------------------------------------------------
     # 会话
     # ------------------------------------------------------------------
-    def create_conversation(self, conversation_id: str, title: str = "新对话") -> str:
+    def create_conversation(
+        self,
+        conversation_id: str,
+        title: str = "新对话",
+        owner_id: str | None = None,
+    ) -> str:
         now = _utc_now()
         assert self._conn is not None
         with self._lock, self._conn:
             self._conn.execute(
                 """
-                INSERT INTO conversations (id, title, created_at, updated_at)
-                VALUES (?, ?, ?, ?)
+                INSERT INTO conversations
+                    (id, title, created_at, updated_at, owner_id)
+                VALUES (?, ?, ?, ?, ?)
                 """,
-                (conversation_id, title, now, now),
+                (conversation_id, title, now, now, owner_id),
             )
         return conversation_id
 
@@ -195,6 +227,7 @@ class ConversationStore:
         conversation_id: str,
         title: str,
         content: str,
+        owner_id: str | None = None,
     ) -> str:
         """原子地创建会话并写入首条 user 消息，避免空会话或半写。"""
         now = _utc_now()
@@ -202,10 +235,11 @@ class ConversationStore:
         with self._lock, self._conn:
             self._conn.execute(
                 """
-                INSERT INTO conversations (id, title, created_at, updated_at)
-                VALUES (?, ?, ?, ?)
+                INSERT INTO conversations
+                    (id, title, created_at, updated_at, owner_id)
+                VALUES (?, ?, ?, ?, ?)
                 """,
-                (conversation_id, title, now, now),
+                (conversation_id, title, now, now, owner_id),
             )
             self._conn.execute(
                 """
@@ -216,13 +250,17 @@ class ConversationStore:
             )
         return conversation_id
 
-    def list_conversations(self, query: str | None = None) -> list[dict]:
+    def list_conversations(
+        self,
+        query: str | None = None,
+        owner_id: str | None = None,
+    ) -> list[dict]:
         assert self._conn is not None
         sql = """
-            SELECT id, title, created_at, updated_at, pinned
-            FROM conversations
+            SELECT id, title, created_at, updated_at, pinned, owner_id
+            FROM conversations WHERE owner_id IS ?
         """
-        params: tuple = ()
+        params: tuple = (owner_id,)
         cleaned = (query or "").strip()
         if cleaned:
             escaped = (
@@ -230,23 +268,27 @@ class ConversationStore:
                 .replace("%", "\\%")
                 .replace("_", "\\_")
             )
-            sql += " WHERE title LIKE ? ESCAPE '\\'"
-            params = (f"%{escaped}%",)
+            sql += " AND title LIKE ? ESCAPE '\\'"
+            params += (f"%{escaped}%",)
         sql += " ORDER BY pinned DESC, updated_at DESC, rowid DESC"
         with self._lock:
             rows = self._conn.execute(sql, params).fetchall()
         return [dict(row) for row in rows]
 
-    def get_conversation(self, conversation_id: str) -> dict | None:
+    def get_conversation(
+        self,
+        conversation_id: str,
+        owner_id: str | None = None,
+    ) -> dict | None:
         assert self._conn is not None
         with self._lock:
             row = self._conn.execute(
                 """
-                SELECT id, title, created_at, updated_at, pinned
+                SELECT id, title, created_at, updated_at, pinned, owner_id
                 FROM conversations
-                WHERE id = ?
+                WHERE id = ? AND owner_id IS ?
                 """,
-                (conversation_id,),
+                (conversation_id, owner_id),
             ).fetchone()
             if row is None:
                 return None
@@ -269,12 +311,17 @@ class ConversationStore:
             conversation["messages"].append(item)
         return conversation
 
-    def conversation_exists(self, conversation_id: str) -> bool:
+    def conversation_exists(
+        self,
+        conversation_id: str,
+        owner_id: str | None = None,
+    ) -> bool:
         assert self._conn is not None
         with self._lock:
             row = self._conn.execute(
-                "SELECT 1 FROM conversations WHERE id = ?",
-                (conversation_id,),
+                """SELECT 1 FROM conversations WHERE id = ?
+                    AND owner_id IS ?""",
+                (conversation_id, owner_id),
             ).fetchone()
         return row is not None
 
@@ -287,27 +334,33 @@ class ConversationStore:
         role: str,
         content: str,
         events_json: str | None = None,
+        owner_id: str | None = None,
     ) -> None:
         now = _utc_now()
         assert self._conn is not None
         with self._lock, self._conn:
-            self._conn.execute(
+            cursor = self._conn.execute(
                 """
                 INSERT INTO messages
                     (conversation_id, role, content, created_at, events_json)
-                VALUES (?, ?, ?, ?, ?)
+                SELECT id, ?, ?, ?, ? FROM conversations
+                WHERE id = ? AND owner_id IS ?
                 """,
-                (conversation_id, role, content, now, events_json),
+                (role, content, now, events_json, conversation_id, owner_id),
             )
+            if cursor.rowcount == 0:
+                raise ValueError("会话不存在或无访问权限")
             self._conn.execute(
-                "UPDATE conversations SET updated_at = ? WHERE id = ?",
-                (now, conversation_id),
+                """UPDATE conversations SET updated_at = ?
+                   WHERE id = ? AND owner_id IS ?""",
+                (now, conversation_id, owner_id),
             )
 
     def set_message_feedback(
         self,
         message_id: int,
         feedback: str | None,
+        owner_id: str | None = None,
     ) -> bool:
         """写入 up/down/None；返回消息是否存在。"""
         if feedback not in (None, "up", "down"):
@@ -315,41 +368,56 @@ class ConversationStore:
         assert self._conn is not None
         with self._lock, self._conn:
             cursor = self._conn.execute(
-                "UPDATE messages SET feedback = ? WHERE id = ?",
-                (feedback, int(message_id)),
+                """UPDATE messages SET feedback = ? WHERE id = ?
+                   AND conversation_id IN (
+                       SELECT id FROM conversations WHERE owner_id IS ?
+                   )""",
+                (feedback, int(message_id), owner_id),
             )
         return cursor.rowcount > 0
 
-    def update_title(self, conversation_id: str, title: str) -> None:
+    def update_title(
+        self,
+        conversation_id: str,
+        title: str,
+        owner_id: str | None = None,
+    ) -> None:
         now = _utc_now()
         assert self._conn is not None
         with self._lock, self._conn:
             self._conn.execute(
-                "UPDATE conversations SET title = ?, updated_at = ? WHERE id = ?",
-                (title, now, conversation_id),
+                """UPDATE conversations SET title = ?, updated_at = ?
+                   WHERE id = ? AND owner_id IS ?""",
+                (title, now, conversation_id, owner_id),
             )
 
     def set_conversation_pinned(
         self,
         conversation_id: str,
         pinned: bool,
+        owner_id: str | None = None,
     ) -> bool:
         """置顶/取消置顶；不修改 updated_at，避免打乱日期分组。"""
         assert self._conn is not None
         with self._lock, self._conn:
             cursor = self._conn.execute(
-                "UPDATE conversations SET pinned = ? WHERE id = ?",
-                (1 if pinned else 0, conversation_id),
+                """UPDATE conversations SET pinned = ?
+                   WHERE id = ? AND owner_id IS ?""",
+                (1 if pinned else 0, conversation_id, owner_id),
             )
         return cursor.rowcount > 0
 
-    def delete_conversation(self, conversation_id: str) -> bool:
+    def delete_conversation(
+        self,
+        conversation_id: str,
+        owner_id: str | None = None,
+    ) -> bool:
         """删除会话、其消息（外键级联）和对应的 LangGraph checkpoint。"""
         assert self._conn is not None
         with self._lock, self._conn:
             cursor = self._conn.execute(
-                "DELETE FROM conversations WHERE id = ?",
-                (conversation_id,),
+                "DELETE FROM conversations WHERE id = ? AND owner_id IS ?",
+                (conversation_id, owner_id),
             )
             deleted = cursor.rowcount > 0
             if deleted:

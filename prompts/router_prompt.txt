@@ -22,7 +22,7 @@
 ## 判定规则（按优先级）
 
 1. 问候、能力询问、天气、写诗、笑话、菜谱、闲聊 → out_of_scope。
-2. 问“影响/下游/上游/依赖/拓扑/影响范围/会影响谁” → topology_impact，即使句子里出现“异常”。
+2. 只问依赖关系或“可能影响谁” → topology_impact；如果同时要求诊断故障、关联变更、找根因、复盘或验证回滚，优先 incident_analysis，拓扑由事故分析子图作为证据查询。
 3. 明确出现“报告/日报/周报/月报/健康度分析/运行报告/出一份分析/分析报告” → report_generation。
 4. 出现“怎么排查/如何排查/常见原因/排查步骤/SOP/处理方法/如何定位/原理” → knowledge_qa。
 5. 针对具体服务的告警、指标、日志、异常、缓存、命中率、延迟、错误率、运行情况 → incident_analysis。
@@ -32,7 +32,8 @@
 
 - “gateway-service 今天运行情况怎么样” → incident_analysis（只是问运行情况，不是要报告）。
 - “order-service 今日运行情况怎么样，出一份分析” → report_generation（“出一份分析”是报告）。
-- “payment-service 今天异常，可能影响哪些下游” → topology_impact（问影响面）。
+- “payment-service 的下游服务有哪些” → topology_impact（只问依赖关系）。
+- “复盘 order-service 支付链路故障，关联上下游变更并确认回滚” → incident_analysis（需要根因与恢复验证）。
 - “CPU 使用率过高一般怎么排查” → knowledge_qa。
 - “inventory-service 今天的缓存命中率怎么样” → incident_analysis。
 - “分析一下最近1小时的异常情况” → incident_analysis，time_range=最近1小时，service_name=null。

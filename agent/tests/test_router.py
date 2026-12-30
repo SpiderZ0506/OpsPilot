@@ -171,6 +171,9 @@ def test_heuristic() -> None:
     assert heuristic_decision("告警处理的一般步骤是什么").intent == "knowledge_qa"
     assert heuristic_decision("gateway-service 今天运行情况怎么样").intent == "incident_analysis"
     assert heuristic_decision("payment-service 今天异常，可能影响哪些下游").intent == "topology_impact"
+    assert heuristic_decision(
+        "复盘 order-service 最近1小时支付链路故障：关联上下游服务的变更，定位根因，确认回滚是否完成以及恢复验证结果。"
+    ).intent == "incident_analysis"
     assert heuristic_decision("今天天气怎么样").intent == "out_of_scope"
     assert heuristic_decision("帮我写一首诗").intent == "out_of_scope"
 

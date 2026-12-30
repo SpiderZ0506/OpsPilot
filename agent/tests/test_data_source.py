@@ -211,6 +211,30 @@ def test_replay_provider() -> None:
         assert provider.get_alerts("order-service", "不存在的时间范围") is None
 
 
+def test_checkout_contract_incident_replay() -> None:
+    from eval.harness.tests.checkout import CHECKOUT_INCIDENT, checkout_dir
+
+    provider = ReplayProvider(checkout_dir(), incident_id=CHECKOUT_INCIDENT)
+    assert provider.available
+    assert provider.services == (
+        "gateway-service", "inventory-service", "order-service", "payment-service",
+    )
+
+    payment_metrics = provider.get_metrics("payment-service", "最近1小时")
+    assert payment_metrics["metrics"]["error_rate"]["max"] == 42.0
+    assert payment_metrics["metrics"]["error_rate"]["current"] == 0.3
+    assert payment_metrics["metrics"]["rt"]["current"] == 120.0
+
+    payment_alerts = provider.get_alerts("payment-service", "最近1小时")
+    assert payment_alerts["alerts"][0]["status"] == "resolved"
+    changes = provider.get_changes("payment-service", "最近1小时")
+    assert [item["change_id"] for item in changes] == ["CHG-PAY-3920", "CHG-PAY-3921"]
+    topology = provider.get_topology("order-service")
+    assert topology["downstream"] == ["payment-service", "inventory-service"]
+    control = provider.get_metrics("inventory-service", "最近1小时")
+    assert control["metrics"]["error_rate"]["max"] == 0.2
+
+
 def test_fixture_provider() -> None:
     provider = FixtureProvider(
         alert_data={"order-service": {"最近1小时": {"critical": 1, "alerts": ["x"]}}},
@@ -273,10 +297,11 @@ def main() -> None:
     test_time_window()
     test_service_alias()
     test_replay_provider()
+    test_checkout_contract_incident_replay()
     test_fixture_provider()
     test_factory_auto_replay_and_fixture()
     test_log_template()
-    print("[agent.tests.test_data_source] 6 项自检通过")
+    print("[agent.tests.test_data_source] 7 项自检通过")
 
 
 if __name__ == "__main__":

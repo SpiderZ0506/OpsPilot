@@ -7,41 +7,41 @@ groups:
         expr: |
           (
             sum by (service_name) (
-              rate(http_server_request_duration_seconds_count{service_name=~"checkout|payment|product-catalog|frontend",http_response_status_code=~"5.."}[2m])
+              rate(http_server_request_duration_seconds_count{service_name=~"checkout|payment|product-catalog|frontend|cart",http_response_status_code=~"5.."}[2m])
             )
             /
             sum by (service_name) (
-              rate(http_server_request_duration_seconds_count{service_name=~"checkout|payment|product-catalog|frontend"}[2m])
+              rate(http_server_request_duration_seconds_count{service_name=~"checkout|payment|product-catalog|frontend|cart"}[2m])
             )
           ) > 0.1
           or
           (
             sum by (service_name) (
-              rate(rpc_server_call_duration_seconds_count{service_name=~"checkout|payment|product-catalog|frontend",rpc_response_status_code!="OK"}[2m])
+              rate(rpc_server_call_duration_seconds_count{service_name=~"checkout|payment|product-catalog|frontend|cart",rpc_response_status_code!="OK"}[2m])
             )
             /
             sum by (service_name) (
-              rate(rpc_server_call_duration_seconds_count{service_name=~"checkout|payment|product-catalog|frontend"}[2m])
+              rate(rpc_server_call_duration_seconds_count{service_name=~"checkout|payment|product-catalog|frontend|cart"}[2m])
             )
           ) > 0.1
           or
           (
             sum by (service_name) (
-              rate(rpc_server_duration_milliseconds_count{service_name=~"checkout|payment|product-catalog|frontend",rpc_grpc_status_code!="0"}[2m])
+              rate(rpc_server_duration_milliseconds_count{service_name=~"checkout|payment|product-catalog|frontend|cart",rpc_grpc_status_code!="0"}[2m])
             )
             /
             sum by (service_name) (
-              rate(rpc_server_duration_milliseconds_count{service_name=~"checkout|payment|product-catalog|frontend"}[2m])
+              rate(rpc_server_duration_milliseconds_count{service_name=~"checkout|payment|product-catalog|frontend|cart"}[2m])
             )
           ) > 0.1
           or
           (
             sum by (service_name) (
-              rate(traces_span_metrics_calls_total{service_name=~"checkout|payment|product-catalog|frontend",status_code="STATUS_CODE_ERROR"}[2m])
+              rate(traces_span_metrics_calls_total{service_name=~"checkout|payment|product-catalog|frontend|cart",status_code="STATUS_CODE_ERROR"}[2m])
             )
             /
             sum by (service_name) (
-              rate(traces_span_metrics_calls_total{service_name=~"checkout|payment|product-catalog|frontend"}[2m])
+              rate(traces_span_metrics_calls_total{service_name=~"checkout|payment|product-catalog|frontend|cart"}[2m])
             )
           ) > 0.1
         for: 1m
@@ -89,6 +89,19 @@ groups:
         annotations:
           summary: "{{ $labels.service_name }} P95 延迟超过 2s"
           description: "最近 2 分钟 {{ $labels.service_name }} 的 P95 延迟为 {{ $value }}（HTTP/新 gRPC 为秒，旧 gRPC/spanmetrics 为毫秒）。"
+
+
+  - name: aiops-demo-load
+    rules:
+      - alert: GatewayTrafficSurge
+        expr: |
+          sum(rate(http_server_request_duration_seconds_count{service_name="frontend"}[2m])) > 13
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "gateway-service/frontend 请求速率异常升高"
+          description: "最近 2 分钟 frontend 请求速率达到 {{ $value }} req/s，明显高于基线。"
 
 # 说明：容器 CPU（container_cpu_utilization_ratio）仍由 record_incident 录制，
 # 但本 Demo 的 payment 常态超过 100%（多核），CPU 告警会持续误报；本事故集不注入

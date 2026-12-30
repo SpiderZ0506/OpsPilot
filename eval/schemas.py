@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -85,6 +85,21 @@ class CaseResult(BaseModel):
     metrics: dict[str, Any] = Field(default_factory=dict)
 
 
+class EvidenceRequirement(BaseModel):
+    """Harness 中的一个最小证据单元。
+
+    ``services`` 为空表示任意已发现服务均可；``keywords`` 为任一命中，
+    ``keywords_all`` 为全部命中。两者都为空时，非空结果即算命中。
+    """
+
+    id: str | None = None
+    category: Literal["alerts", "metrics", "logs", "changes", "topology"]
+    services: list[str] = Field(default_factory=list)
+    keywords: list[str] = Field(default_factory=list)
+    keywords_all: list[str] = Field(default_factory=list)
+    weight: float = Field(default=1.0, gt=0)
+
+
 class IncidentCase(BaseModel):
     """一条事故级评测用例：绑定一个录制回放窗口，检查根因/故障类型/证据。"""
 
@@ -100,7 +115,15 @@ class IncidentCase(BaseModel):
 
     # 证据类别 -> 任一关键词；用于计算 evidence_coverage
     evidence_required: dict[str, list[str]] = Field(default_factory=dict)
+    # Harness 的细粒度证据单元（服务 + 事实关键词）；为空时回退到 evidence_required
+    evidence_spec: list[EvidenceRequirement] = Field(default_factory=list)
+    evidence_tools: dict[str, list[str]] = Field(default_factory=dict)
     expected_tools: list[str] = Field(default_factory=list)
+    # A tool may need to be called once per service; accept one signature or a list.
+    expected_tool_args: dict[str, dict[str, Any] | list[dict[str, Any]]] = Field(default_factory=dict)
+    expected_impact_services: list[str] = Field(default_factory=list)
+    remediation_keyword_groups: list[list[str]] = Field(default_factory=list)
+    verification_keyword_groups: list[list[str]] = Field(default_factory=list)
     must_not_include: list[str] = Field(default_factory=list)
 
     tags: list[str] = Field(default_factory=list)
@@ -126,8 +149,15 @@ class IncidentCaseResult(BaseModel):
     fault_type_hit: bool = False
     evidence_hits: dict[str, bool] = Field(default_factory=dict)
     evidence_coverage: float = 0.0
+    evidence_attribution: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    attributed_evidence_coverage: float = 0.0
+    closure_checks: dict[str, Any] = Field(default_factory=dict)
+    closure_coverage: float = 1.0
+    closure_passed: bool = True
     tool_recall: float = 0.0
     tool_precision: float = 0.0
+    tool_arg_accuracy: float = 1.0
+    trajectory: dict[str, Any] = Field(default_factory=dict)
     forbidden_hit: bool = False
     passed: bool = False
 

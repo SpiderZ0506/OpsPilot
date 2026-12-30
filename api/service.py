@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import threading
 import uuid
 from collections.abc import AsyncIterator
@@ -18,6 +19,7 @@ from typing import TYPE_CHECKING
 
 from api.schemas import ChatRequest
 from api.sse import sse_event
+from api.runs import RunStore
 from utils.logger_handler import logger
 from utils.observability import new_trace_id
 from utils.trace_context import trace_context
@@ -47,8 +49,26 @@ def get_agent() -> "ReactAgent":
     return ReactAgent(enable_memory=True)
 
 
+@lru_cache(maxsize=1)
+def get_run_store() -> RunStore | None:
+    """Return the PostgreSQL run store when DATABASE_URL is configured."""
+    if not os.getenv("DATABASE_URL", "").strip():
+        return None
+    return RunStore()
+
+
 def close_singletons() -> None:
     """关闭进程级单例；未初始化时不做任何事。"""
+    if get_run_store.cache_info().currsize:
+        try:
+            run_store = get_run_store()
+            if run_store is not None:
+                run_store.close()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(f"[api] 关闭任务库失败：{exc}")
+        finally:
+            get_run_store.cache_clear()
+
     if hasattr(get_agent, "cache_info") and get_agent.cache_info().currsize:
         try:
             get_agent().close()
@@ -69,22 +89,29 @@ def build_title(prompt: str) -> str:
     return title[:22] + ("..." if len(title) > 22 else "")
 
 
-def prepare_conversation(request: ChatRequest) -> str:
+def prepare_conversation(
+    request: ChatRequest,
+    owner_id: str,
+    new_conversation_id: str | None = None,
+) -> str:
     """校验/创建会话，并写入用户消息。返回 conversation_id。"""
     store = get_store()
     conversation_id = (request.conversation_id or "").strip()
 
     if conversation_id:
-        if not store.conversation_exists(conversation_id):
+        if not store.conversation_exists(conversation_id, owner_id=owner_id):
             raise ConversationNotFound(conversation_id)
-        store.add_message(conversation_id, "user", request.message)
+        store.add_message(
+            conversation_id, "user", request.message, owner_id=owner_id
+        )
         return conversation_id
 
-    conversation_id = str(uuid.uuid4())
+    conversation_id = new_conversation_id or str(uuid.uuid4())
     store.create_with_first_message(
         conversation_id,
         build_title(request.message),
         request.message,
+        owner_id=owner_id,
     )
     return conversation_id
 
@@ -93,9 +120,12 @@ def _save_assistant(
     store: "ConversationStore",
     conversation_id: str,
     content: str,
+    owner_id: str,
 ) -> bool:
     try:
-        store.add_message(conversation_id, "assistant", content)
+        store.add_message(
+            conversation_id, "assistant", content, owner_id=owner_id
+        )
         return True
     except Exception as exc:  # noqa: BLE001
         logger.error(
@@ -108,6 +138,7 @@ def _save_assistant(
 async def stream_chat(
     request: ChatRequest,
     conversation_id: str,
+    authenticated_user_id: str,
 ) -> AsyncIterator[str]:
     """把 ReactAgent 的事件流转成 SSE 帧。
 
@@ -118,7 +149,8 @@ async def stream_chat(
     """
     store = get_store()
     trace_id = new_trace_id()
-    user_id = (request.user_id or "local").strip() or "local"
+    # Identity is derived only from the validated server-side bearer token.
+    user_id = authenticated_user_id
 
     yield sse_event(
         "meta",
@@ -155,7 +187,14 @@ async def stream_chat(
                     trace_id=trace_id,
                     user_id=user_id,
                     tags=["api", "sse"],
-                    metadata={**request.metadata, "user_id": user_id},
+                    metadata={
+                        **request.metadata,
+                        "user_id": user_id,
+                        "conversation_id": conversation_id,
+                        "thread_id": conversation_id,
+                        "trace_id": trace_id,
+                        "entrypoint": "api",
+                    },
                 ):
                     event_type = event.get("type")
                     if event_type == "token":
@@ -167,7 +206,7 @@ async def stream_chat(
             if not full_response.strip():
                 full_response = "（模型未返回文本，请重试或查看日志）"
 
-            saved = _save_assistant(store, conversation_id, full_response)
+            saved = _save_assistant(store, conversation_id, full_response, user_id)
             emit(
                 "done",
                 {
@@ -181,7 +220,7 @@ async def stream_chat(
                 exc_info=True,
             )
             error_text = f"系统运行出错：{type(exc).__name__}: {exc}"
-            saved = _save_assistant(store, conversation_id, error_text)
+            saved = _save_assistant(store, conversation_id, error_text, user_id)
             emit("error", {"message": error_text})
             emit(
                 "done",
@@ -193,7 +232,7 @@ async def stream_chat(
         finally:
             # 客户端断开（GeneratorExit）时尽量保存已生成的内容
             if not saved and full_response.strip():
-                _save_assistant(store, conversation_id, full_response)
+                _save_assistant(store, conversation_id, full_response, user_id)
             emit("worker_done")
 
     thread = threading.Thread(

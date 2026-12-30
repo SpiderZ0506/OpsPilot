@@ -18,17 +18,17 @@
 
 OpsPilot 面向企业运维场景：先理解用户问题并抽取服务、时间范围等关键槽位，再路由到**知识问答 / 异常分析 / 运行报告 / 拓扑影响分析**四类子图；子图按需调用告警、指标、日志、变更和拓扑工具收集证据，最终输出结构化、可执行的运维结论。
 
-项目覆盖从交互界面、Agent 编排、RAG 检索、遥测数据接入、可观测性到离线评测的完整链路，并提供可重复的基线指标来驱动 Prompt、模型和检索策略的迭代。
+项目覆盖从交互界面、Agent 编排、RAG 检索、遥测数据接入、可观测性到离线评测的完整链路，可以在本地对比提示词、模型和工具调用策略。
 
 ## ✨ 项目亮点
 
 - **意图路由 + 子图工具裁剪**：`route_intent` 用结构化输出判断意图、抽取槽位；缺槽位/未知服务/低置信度时先追问，不盲目调用工具。每个子图只注册相关工具，减少“到处试探”。
 - **混合检索 RAG**：结构感知切分 → 查询改写 → 向量召回 + BM25 召回 → RRF 融合 → BGE CrossEncoder 精排 → 带引用的回答，失败自动回退。
 - **可切换的遥测数据源**：同一套工具协议支持 `fixture`（内置演示数据）、`replay`（录制故障窗口离线回放）和 `live`（Prometheus / Alertmanager / Loki 实时查询）。
-- **真实故障录制与回放**：用 OpenTelemetry Demo + Prometheus + Loki 注入故障并录制窗口，支持事故级评测（根因、故障类型、证据覆盖）。
+- **多服务故障分析**结合服务拓扑、变更和同一时间窗口内的告警、指标与日志，区分根因服务和受影响服务，检查回滚与恢复证据。可使用 OpenTelemetry Demo 在本地模拟故障。
 - **多轮会话与上下文治理**：SQLite 持久化会话和 LangGraph checkpoint；长会话做滚动摘要 + 确定性事实卡 + 单轮 prompt 裁剪。
 - **稳定性护栏**：工具超时/重试、`[TOOL_TIMEOUT]`/`[TOOL_ERROR]` 降级约定、单轮工具预算、重复调用抑制和 `recursion_limit`。
-- **双入口**：Streamlit 交互界面（流式输出、工具轨迹、会话管理）与 FastAPI + SSE 服务，复用同一套 Agent 与会话存储。
+- **Streamlit 与 FastAPI** 共用 Agent。Streamlit 提供本地对话、工具轨迹与会话管理。API 使用 Bearer token 隔离用户会话，支持流式对话和可恢复订阅的后台任务。
 - **可观测性与评测**：LangSmith 全链路 trace，本地日志 `trace_id` 与 root run 对齐；Agent / RAG / 多轮 / 失败模式 / 事故级五类离线评测。
 
 ## 🖼️ 效果预览
@@ -44,7 +44,10 @@ flowchart LR
     U[用户] --> UI[Streamlit UI]
     U --> API[FastAPI + SSE]
     UI --> RA[ReactAgent]
-    API --> RA
+    API -->|/chat| RA
+    API -->|/runs| PG[(PostgreSQL<br/>任务和事件)]
+    PG --> W[Worker]
+    W --> RA
     RA --> MEM[(SQLite<br/>会话 + checkpoint)]
     RA --> R{route_intent<br/>意图 + 槽位}
     R -->|知识问答| K[knowledge_qa]
@@ -77,6 +80,7 @@ flowchart LR
 - LLM 结构化输出意图和槽位（服务名、时间范围、环境、严重度等），代码做归一化（如 `订单服务 → order-service`）和必填槽位校验。
 - 未知服务或低置信度时进入确定性 `clarify` 节点，只返回追问，不调用模型/工具；下一轮沿用同一 `thread_id`。
 - 每轮覆盖全部槽位字段，避免旧会话槽位污染新问题。
+- 排查跨服务故障时，`incident_analysis` 可以用 `fetch_service_topology` 查上下游，再用 `fetch_report_data` 逐个核对服务。若入口和相邻服务合计不超过 4 个，`agent/incident_scope.py` 会根据本轮成功返回的数据提醒 Agent 补查遗漏的服务。
 
 ### 2. RAG 检索链路
 
@@ -110,7 +114,6 @@ flowchart LR
 - **每轮开始前**：超过 `context.trigger_tokens` 时，用 `AIOpsSummarizationMiddleware` 把旧消息压缩为摘要，并追加由代码生成的“事实卡”（槽位、最近工具调用、关键结果），最后 `update_state`。
 - **单轮工具循环内**：`build_trim_middleware()` 只裁剪本次发给模型的 prompt，不调用模型、不修改 state。
 - 摘要失败时降级为“删除旧消息 + 事实卡 + 最近 N 条”，保证主链路可用。
-- 20 轮 A/B 测试中，主链路输入 tokens 下降约 **41%**，事实召回率和通过率保持 100%。
 
 ### 5. 稳定性与失败模式
 
@@ -133,7 +136,7 @@ flowchart LR
 | 模型 | DeepSeek `deepseek-flash` |
 | RAG | Chroma、HuggingFace Embeddings、rank_bm25、jieba、BAAI reranker |
 | 数据接入 | Prometheus、Alertmanager、Loki、JSONL 录制回放 |
-| 服务端 | FastAPI、SSE、SQLite（会话 + LangGraph SqliteSaver） |
+| 服务端 | FastAPI、SSE、SQLite（会话和 checkpoint）、PostgreSQL（可选的后台任务和事件） |
 | 前端 | Streamlit |
 | 可观测性 | LangSmith、结构化日志（trace/conv/user） |
 | 评测 | 自研 runner + 指标（工具、检索、引用、槽位、失败模式、事故） |
@@ -143,7 +146,7 @@ flowchart LR
 ### 1. 安装
 
 ```bash
-git clone https://github.com/<your-github-username>/OpsPilot.git
+git clone https://github.com/SpiderZ0506/OpsPilot.git
 cd OpsPilot
 
 conda create -n aiops python=3.12 -y
@@ -181,10 +184,14 @@ python -m rag.vector_store
 # Streamlit UI
 streamlit run app.py
 
-# 或 FastAPI + SSE
+# 或按 api/README.md 配置 API_BEARER_TOKENS 后启动 FastAPI
 python -m api
 # uvicorn api.main:app --reload --port 8000
 ```
+
+本地使用 Streamlit 无需配置 API 身份。访问 `/conversations`、`/chat` 和 `/runs` 时，客户端需要发送 `Authorization: Bearer <token>`。请先按 [API 使用说明](api/README.md) 设置 `API_BEARER_TOKENS`，否则受保护的接口会返回 503。
+
+`/chat` 直接返回 SSE 事件。要让任务在客户端断开后继续运行，可按 [后台任务部署说明](api/README.md#持久化-agent-runs) 启动 PostgreSQL，给 API 和 worker 配置相同的 `DATABASE_URL`，再运行 `python -m api.worker`。通过 `POST /runs` 创建任务，凭 `Last-Event-ID` 续订事件，也可以请求取消任务。
 
 首次使用 RAG 会下载 `BAAI/bge-reranker-base`（约 1GB）；不需要重排时可在 `config/rag.yml` 设置 `rerank_enabled: false`。
 
@@ -204,21 +211,14 @@ cp config/observability.example.yml config/observability.yml
 
 ## 📊 评测
 
-项目自带五类离线评测，指标、数据集和报告都是可重复的：
-
-| 评测 | 规模 | 当前基线 |
-|---|---:|---|
-| Agent 端到端（golden） | 77 条 | 通过率 100%，Router 98.7%，工具召回/精确率 100%，p50 5.4s / p95 9.7s |
-| RAG 检索（retrieval-only） | 44 条 | Recall@5 100%，MRR 0.912，nDCG@5 0.935，Hit@1 84.6% |
-| RAG 生成与引用 | 44 条 | 引用有效率/覆盖率 100%，期望来源被引用率 97.4% |
-| 失败模式 | 9 条 | 9/9 PASS，降级说明/无编造 100% |
-| 事故级回放 | 5 条 | 5/5 PASS，根因/故障类型/证据覆盖 100% |
-| 多轮上下文 A/B | 20 轮 | 主链路输入 tokens -41%，p95 -53%，事实召回 100% |
+[评测框架](eval/README.md)覆盖 Agent 工具调用、RAG 检索与引用、多轮上下文、失败模式和事故分析。事故用例定义了期望的根因、证据来源、影响范围和恢复条件。可以先校验用例格式，再根据需要准备本地数据。
 
 ```bash
 # 只校验数据集，不调用模型
 python -m eval.run_eval --dry-run
 python -m eval.run_rag_eval --dry-run
+python -m eval.run_multi_turn_eval --dry-run
+python -m eval.run_incident_eval --dry-run
 
 # 真实评测（需要 DEEPSEEK_API_KEY）
 python -m eval.run_eval
@@ -231,7 +231,14 @@ python -m eval.run_multi_turn_eval
 - `--hybrid-off` / `--rewrite-off`：关闭 BM25 / 查询改写的消融对比。
 - 事故级评测使用 `AIOPS_DATA_SOURCE_MODE=replay AIOPS_REPLAY_INCIDENT=<id>`，数据集见 `eval/datasets/incidents.jsonl`。
 
-> 评测数据基于合成语料和 OpenTelemetry Demo 的故障录制，不代表真实生产数据。事故级回放依赖 `data/incidents/` 下的录制窗口（默认不提交），需先按 `deploy/README.md` 录制。
+仓库只包含用例定义和生成脚本。要运行事故回放，请先按 [OpenTelemetry Demo 指南](deploy/README.md) 在本地生成对应的 `data/incidents/<id>/`。录制、变更事件、评测报告和模型权重均保留在本地。
+
+要在没有录制和模型密钥的环境下比较工具选择策略，可使用 [策略实验框架](eval/harness/README.md) 生成合成场景。它支持固定顺序、拓扑优先、随机策略、最优规划及 PPO 训练。
+
+```bash
+python -m eval.harness.synthesize
+python -m eval.harness.run_policy_eval --compare --dataset eval/datasets/synthetic_incidents.jsonl --data-dir eval/harness/scenarios
+```
 
 ## 📁 目录结构
 
@@ -253,10 +260,11 @@ python -m eval.run_multi_turn_eval
 │   ├── reranker.py         # CrossEncoder 精排
 │   ├── splitter.py         # 结构感知切分
 │   └── vector_store.py     # 向量库构建与检索
-├── api/                    # FastAPI + SSE
+├── api/                    # FastAPI、鉴权、SSE、PostgreSQL 任务和 worker
 ├── eval/
 │   ├── datasets/           # golden / rag_qa / failure_modes / multi_turn / incidents
-│   ├── metrics/            # 工具、检索、引用、槽位、失败模式指标
+│   ├── metrics/            # 工具、检索、引用、槽位、失败模式和证据归因指标
+│   ├── harness/            # 合成场景生成、工具选择策略和 PPO
 │   ├── runners/            # Agent / RAG / 事故 runner
 │   └── run_*.py            # 评测入口
 ├── prompts/                # Router / 子图 / 摘要 / 改写提示词
@@ -285,6 +293,7 @@ python -m agent.tests.test_context
 python -m agent.tests.test_resilience
 python -m agent.tests.test_loop_guard
 python -m agent.tests.test_data_source
+python -m agent.tests.test_incident_scope
 
 # RAG 混合检索 / 查询改写
 python -m rag.tests.test_hybrid
@@ -293,6 +302,8 @@ python -m rag.tests.test_query_rewrite
 # 评测指标 / API / UI 冒烟
 python -m eval.tests.test_metrics
 python -m eval.tests.test_failure_metrics
+python -m eval.tests.test_incident_metrics
+python -m eval.harness.tests.test_incident_env
 python -m api.tests.test_api
 python -m agent.tests.test_app_smoke
 ```
@@ -312,11 +323,10 @@ python -m agent.tests.test_app_smoke
 
 ## ⚠️ 已知限制
 
-- 当前是单进程、无鉴权的本地演示；生产需要鉴权、限流、多用户隔离和反向代理。
-- `data/` 与 `data/incidents/` 中的演示数据均为合成/录制的测试数据，不含真实企业数据。
+- Streamlit 适合本地单用户使用。API 使用静态 Bearer token 识别会话所有者，尚未实现按监控资源划分的访问控制。
 - `live` 模式需要按实际环境调整 PromQL / LogQL、标签映射和服务映射。
-- SQLite 存储适合单机演示；多实例部署需替换为 Postgres/Redis 等共享存储。
-- 生成中止/重试、报告跨轮保持等能力尚未实现。
+- API 和 worker 需要访问同一份 SQLite 会话库和 checkpoint。建议在同一台主机运行，跨主机部署前需迁移共享存储并处理同一会话的并发写入。
+- `/runs` 使用协作式取消，正在进行的模型或工具调用可能要等到下一个事件边界才会停止。
 
 ## 📄 License
 

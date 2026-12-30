@@ -5,3 +5,4 @@ order-service: checkout
 payment-service: payment
 inventory-service: product-catalog
 gateway-service: frontend
+user-service: cart

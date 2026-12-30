@@ -11,7 +11,8 @@ eval/
 │   ├── failure_modes.jsonl # 失败模式用例（9 条：工具故障/空数据/冲突/注入/loop budget）
 │   ├── multi_turn.jsonl    # 多轮上下文用例（20 + 8 轮）
 │   ├── rag_qa.jsonl        # RAG 检索/回答用例（当前 44 条）
-│   └── incidents.jsonl     # 事故级回放用例（5 条，绑定 data/incidents/<id>）
+│   └── incidents.jsonl     # 事故级用例定义（21 条，不含遥测快照）
+├── harness/                # 生成合成场景、比较工具选择策略、训练 PPO
 ├── metrics/
 │   ├── intent.py           # 意图指标（legacy 为工具调用代理）
 │   ├── slots.py            # 槽位/动作/澄清与 Router 通过率
@@ -19,7 +20,8 @@ eval/
 │   ├── answer.py           # 关键词覆盖/禁止词
 │   ├── retrieval.py        # Recall@k / MRR / nDCG / Hit@1
 │   ├── citation.py         # 引用有效率/覆盖率/来源准确率
-│   ├── incident.py         # 根因/故障类型/证据覆盖
+│   ├── incident.py         # 根因、证据归因、影响范围和恢复验证
+│   ├── trajectory.py       # 工具参数、重复调用和执行状态
 │   └── failure.py          # 降级/无编造/LoopGuard/工具错误率
 ├── runners/
 │   ├── agent_runner.py     # 调用真实 Agent，提取工具轨迹
@@ -42,11 +44,14 @@ eval/
 # 自检（不需要 API Key）
 python -m eval.tests.test_metrics
 python -m eval.tests.test_failure_metrics
+python -m eval.tests.test_incident_metrics
+python -m eval.harness.tests.test_incident_env
 
 # 只校验数据集，不调用模型
 python -m eval.run_eval --dry-run
 python -m eval.run_rag_eval --dry-run
 python -m eval.run_multi_turn_eval --dry-run
+python -m eval.run_incident_eval --dry-run
 
 # 真实评测（需要 DEEPSEEK_API_KEY）
 python -m eval.run_eval
@@ -182,9 +187,22 @@ RAG 报告包含：
 
 `tool_faults` 是 **eval-only** 注入：由 `eval/runners/agent_runner.py` 在单条用例执行前调用 `agent.tools.resilience.set_tool_faults()`，结束后 `finally` 清理；不要在服务进程里使用。`--loop-max-tool-calls` 用于把单轮预算调低，验证 LoopGuard 收敛。
 
-参考基线（2026-11）：失败模式主集 8/8 PASS（降级说明/无编造 100%，工具错误率 19.05%，平均工具轮次 1.38），loop_budget 1/1 PASS（LoopGuard 拦截 66.67%）；Agent golden 77 通过率 100%（Router 98.7%），工具召回/精确率 100%，p50 5,444ms / p95 9,745ms；RAG retrieval-only 44 Recall@5 100%、MRR 0.912、Hit@1 84.62%。
-
 多轮槽位污染不放在单轮 `failure_modes`：由 `run_multi_turn_eval.py`（20+8 轮）与 `agent/tests/test_router.py` 覆盖。
+
+## 事故分析与工具轨迹
+
+`datasets/incidents.jsonl` 保存查询和预期行为。`--dry-run` 只校验用例定义。调用 Agent 时，每次指定一个 `--incident`，先在本地准备对应的 `data/incidents/<id>/`，步骤见 [OpenTelemetry Demo 指南](../deploy/README.md)。
+
+```bash
+python -m eval.run_incident_eval --incident payment-failure-20261123
+```
+
+- `evidence_required` 定义回答应当覆盖的证据类别和关键词。`evidence_tools` 指定可为该类别提供证据的工具。
+- `expected_tool_args` 可以为同一工具指定多组参数，例如同一时间范围内的多项服务。报告会列出参数匹配、重复调用及失败步骤。
+- `expected_impact_services`、`remediation_keyword_groups` 和 `verification_keyword_groups` 分别检查受影响服务、处置建议及恢复验证。
+- 通过判定要求根因与故障类型命中、无禁止词、所有必需的工具参数和处置检查通过。证据覆盖与归因覆盖均需达到 `--min-evidence`，工具召回需达到 `--min-tool-recall`。
+
+要单独研究取证顺序，可使用[策略实验框架](harness/README.md)。它能在本地生成合成场景，无需连接模型或监控服务。
 
 ## 多轮上下文评测
 
@@ -212,4 +230,3 @@ RAG 报告包含：
 - 关键词匹配是确定性粗筛，同义表达可能漏判；后续可加 `must_include_any` 或 LLM judge。
 - LLM-as-judge 使用同一个 DeepSeek 模型，存在自偏置；应配合人工抽检。
 - 当前 golden 默认 fixture 数据；真实录制回放请用 `AIOPS_DATA_SOURCE_MODE=replay` 与事故级用例。指标反映流程正确性，不等同于真实运维数据质量。
-- 意图指标是代理值，接入 Router 后需替换。

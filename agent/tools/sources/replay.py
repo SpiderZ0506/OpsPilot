@@ -104,6 +104,11 @@ class ReplayProvider:
             f"changes={len(self._changes)}"
         )
 
+    @property
+    def services(self) -> tuple[str, ...]:
+        """Canonical service names present in the loaded topology snapshot."""
+        return tuple(sorted(self._topology))
+
     def _select_incident_dir(self) -> Path | None:
         candidates: list[Path] = []
         if (self.replay_dir / "meta.json").exists():

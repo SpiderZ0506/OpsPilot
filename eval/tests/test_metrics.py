@@ -20,6 +20,7 @@ from eval.metrics.slots import (
     slot_metrics,
 )
 from eval.metrics.tools import tool_metrics
+from eval.metrics.trajectory import trajectory_metrics
 from eval.runners.agent_runner import extract_token_usage, extract_tool_calls
 from eval.schemas import CaseResult, EvalCase, ToolCallRecord
 
@@ -48,6 +49,53 @@ def test_tool_metrics_empty_expected() -> None:
     assert metrics["tool_recall"] == 1.0
     assert metrics["tool_precision"] == 1.0
     assert metrics["arg_accuracy"] == 1.0
+
+
+def test_trajectory_metrics_records_retries_and_failures() -> None:
+    args = {"service_name": "order-service", "time_range": "最近1小时"}
+    metrics = trajectory_metrics(
+        ["fetch_metric_data"],
+        {"fetch_metric_data": args},
+        [
+            ToolCallRecord(name="fetch_metric_data", args=args, result='{"ok":false}'),
+            ToolCallRecord(name="fetch_metric_data", args=args, result='{"cpu":83}'),
+        ],
+    )
+    assert metrics["tool_recall"] == 1.0
+    assert metrics["tool_arg_accuracy"] == 1.0
+    assert metrics["duplicate_call_count"] == 1
+    assert metrics["failed_call_count"] == 1
+    assert [step["status"] for step in metrics["trajectory_steps"]] == ["error", "success"]
+
+
+def test_trajectory_metrics_requires_each_service_signature() -> None:
+    metrics = trajectory_metrics(
+        ["fetch_report_data"],
+        {
+            "fetch_report_data": [
+                {"service_name": "order-service", "time_range": "最近1小时"},
+                {"service_name": "payment-service", "time_range": "最近1小时"},
+            ]
+        },
+        [
+            ToolCallRecord(name="fetch_report_data", args={"service_name": "order-service", "time_range": "最近1小时"}),
+            ToolCallRecord(name="fetch_report_data", args={"service_name": "payment-service", "time_range": "最近1小时"}),
+        ],
+    )
+    assert metrics["tool_arg_accuracy"] == 1.0
+    assert len(metrics["arg_checks"]) == 2
+    assert all(check["matched"] for check in metrics["arg_checks"])
+    missing_service = trajectory_metrics(
+        ["fetch_report_data"],
+        {"fetch_report_data": [check["expected"] for check in metrics["arg_checks"]]},
+        [ToolCallRecord(
+            name="fetch_report_data",
+            args={"service_name": "order-service", "time_range": "最近1小时"},
+        )],
+    )
+    assert missing_service["tool_recall"] == 1.0
+    assert missing_service["tool_arg_accuracy"] == 0.5
+    assert missing_service["arg_checks"][1]["matched"] is False
 
 
 def test_keyword_metrics() -> None:
@@ -292,6 +340,8 @@ def main() -> None:
     tests = [
         test_tool_metrics_recall_precision_and_args,
         test_tool_metrics_empty_expected,
+        test_trajectory_metrics_records_retries_and_failures,
+        test_trajectory_metrics_requires_each_service_signature,
         test_keyword_metrics,
         test_keyword_metrics_forbidden,
         test_retrieval_metrics_hit_at_1,

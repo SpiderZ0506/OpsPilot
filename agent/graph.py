@@ -13,6 +13,7 @@ from langchain.agents.middleware import ModelRequest, dynamic_prompt
 from langgraph.graph import END, START, StateGraph
 
 from agent.context import ContextConfig, build_trim_middleware
+from agent.incident_scope import pending_incident_services
 from agent.loop_guard import (
     AgentLoopConfig,
     build_loop_guard_model_middleware,
@@ -26,20 +27,7 @@ from agent.router import (
     route_after_router,
     route_node,
 )
-from agent.tools.agent_tools import (
-    fetch_alert_data,
-    fetch_change_events,
-    fetch_log_summary,
-    fetch_metric_data,
-    fetch_report_data,
-    fetch_service_topology,
-    fill_context_for_report,
-    get_target_service,
-    get_time_range,
-    rag_summarize,
-)
 from agent.tools.middleware import log_before_model, monitor_tool, report_prompt_switch
-from model.factory import chat_model
 from utils.prompt_loader import (
     load_incident_prompts,
     load_knowledge_qa_prompts,
@@ -50,17 +38,23 @@ from utils.prompt_loader import (
 )
 
 
-def _slot_suffix(state: dict[str, Any], include_time: bool = True) -> str:
+def _slot_suffix(
+    state: dict[str, Any], include_time: bool = True, *, allow_related_services: bool = False,
+) -> str:
     service = state.get("service_name") or "未指定"
     time_range = state.get("time_range") or "未指定"
     parts = [f"service_name={service}"]
     if include_time:
         parts.append(f"time_range={time_range}")
+    constraint = (
+        "保留入口服务；多服务事故可根据拓扑和日志扩展相关服务，时间范围保持一致。"
+        if allow_related_services else "不要自行更换服务或时间范围。"
+    )
     return (
         "\n\n【路由槽位】"
         + "；".join(parts)
         + "。请直接使用这些参数调用工具，不要调用 get_target_service/get_time_range；"
-        "不要自行更换服务或时间范围。"
+        + constraint
     )
 
 
@@ -69,11 +63,23 @@ def _make_role_prompt(
     *,
     include_slots: bool = True,
     include_time: bool = True,
+    allow_related_services: bool = False,
 ):
     def _prompt(request: ModelRequest) -> str:
         text = base_loader()
         if include_slots:
-            text += _slot_suffix(request.state, include_time)
+            text += _slot_suffix(
+                request.state, include_time, allow_related_services=allow_related_services,
+            )
+        if allow_related_services:
+            pending = pending_incident_services(request.state)
+            if pending:
+                text += (
+                    "\n【当前轮调查待办】拓扑已确认但尚未成功取得聚合数据的服务："
+                    + ", ".join(pending)
+                    + "。请在工具预算内继续调用 fetch_report_data，时间范围沿用路由槽位；"
+                    "若工具失败或预算不足，明确标注未验证，不能断言健康或恢复。"
+                )
         return text
 
     return dynamic_prompt(_prompt)
@@ -87,6 +93,7 @@ incident_role_prompt = _make_role_prompt(
     load_incident_prompts,
     include_slots=True,
     include_time=True,
+    allow_related_services=True,
 )
 report_role_prompt = _make_role_prompt(
     load_report_router_prompts,
@@ -106,6 +113,18 @@ def build_intent_children(
     agent_loop_config: AgentLoopConfig | None = None,
 ) -> dict[str, Any]:
     """构建四个业务子图。子图不持有 checkpointer，由父图注入。"""
+    from agent.tools.agent_tools import (
+        fetch_alert_data,
+        fetch_change_events,
+        fetch_log_summary,
+        fetch_metric_data,
+        fetch_report_data,
+        fetch_service_topology,
+        fill_context_for_report,
+        rag_summarize,
+    )
+    from model.factory import chat_model
+
     model = model or chat_model
     context_config = context_config or ContextConfig.from_config()
     agent_loop_config = agent_loop_config or AgentLoopConfig.from_config()
@@ -142,6 +161,8 @@ def build_intent_children(
             fetch_metric_data,
             fetch_log_summary,
             fetch_change_events,
+            fetch_service_topology,
+            fetch_report_data,
         ],
         middleware=_middleware(incident_role_prompt),
         state_schema=RouterState,
@@ -231,6 +252,20 @@ def build_legacy_agent(
     agent_loop_config: AgentLoopConfig | None = None,
 ):
     """旧的单 Agent 路径，保留用于回滚和 A/B 对比。"""
+    from agent.tools.agent_tools import (
+        fetch_alert_data,
+        fetch_change_events,
+        fetch_log_summary,
+        fetch_metric_data,
+        fetch_report_data,
+        fetch_service_topology,
+        fill_context_for_report,
+        get_target_service,
+        get_time_range,
+        rag_summarize,
+    )
+    from model.factory import chat_model
+
     context_config = context_config or ContextConfig.from_config()
     agent_loop_config = agent_loop_config or AgentLoopConfig.from_config()
     middleware = [monitor_tool, log_before_model]

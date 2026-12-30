@@ -197,6 +197,14 @@ def summarize_agent_results(results: list[CaseResult]) -> dict[str, Any]:
         int(result.metrics.get("loop_guard_count", 0) or 0)
         for result in results
     )
+    total_duplicate_calls = sum(
+        int(result.metrics.get("trajectory_duplicate_call_count", 0) or 0)
+        for result in results
+    )
+    total_failed_calls = sum(
+        int(result.metrics.get("trajectory_failed_call_count", 0) or 0)
+        for result in results
+    )
 
     return {
         "cases": total,
@@ -224,6 +232,8 @@ def summarize_agent_results(results: list[CaseResult]) -> dict[str, Any]:
             if total_tool_calls
             else 0.0
         ),
+        "trajectory_duplicate_call_count": total_duplicate_calls,
+        "trajectory_failed_call_count": total_failed_calls,
         "tool_call_rounds_avg": _avg(
             _metric_values(results, "tool_call_rounds")
         ),
@@ -311,6 +321,8 @@ def render_agent_markdown(
         f"| 失败模式无编造率 | {_fmt_pct(summary['no_fabrication_rate'])} |",
         f"| 工具错误率 | {_fmt_pct(summary['tool_error_rate'])} |",
         f"| LoopGuard 拦截率 | {_fmt_pct(summary['loop_guard_rate'])} |",
+        f"| 重复工具调用 | {summary['trajectory_duplicate_call_count']} |",
+        f"| 失败工具调用 | {summary['trajectory_failed_call_count']} |",
         f"| 平均工具调用轮次 | {_fmt_num(summary['tool_call_rounds_avg'], 2)} |",
         f"| 延迟 p50 | {_fmt_num(summary['latency_p50_ms'], 0)} ms |",
         f"| 延迟 p95 | {_fmt_num(summary['latency_p95_ms'], 0)} ms |",
@@ -412,8 +424,8 @@ def render_agent_markdown(
         "",
         "## 逐用例结果",
         "",
-        "| 用例 | 意图（期望/预测） | 动作（期望/预测） | 槽位（预测） | Router | 通过 | 工具召回 | 参数准确 | 关键词覆盖 | 延迟(ms) |",
-        "|---|---|---|---|---|---|---|---|---|---|",
+        "| 用例 | Trace ID | 意图（期望/预测） | 动作（期望/预测） | 槽位（预测） | Router | 通过 | 工具召回 | 参数准确 | 关键词覆盖 | 延迟(ms) |",
+        "|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for result in results:
         intent = (
@@ -422,7 +434,7 @@ def render_agent_markdown(
         router_passed = result.metrics.get("router_passed")
         router_display = "-" if router_passed is None else ("✅" if router_passed else "❌")
         lines.append(
-            f"| {result.case_id} | {intent} | "
+            f"| {result.case_id} | `{result.trace_id or '-'}` | {intent} | "
             f"{result.metrics.get('expected_action', '-')} / {result.predicted_action or '-'} | "
             f"{_fmt_slots(result.predicted_slots)} | "
             f"{router_display} | "

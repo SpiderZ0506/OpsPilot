@@ -54,12 +54,21 @@ storage/
 data/incidents/
 # 录制过程中由 inject_fault.py 生成的变更事件（含注入时间/flag）
 data/changes/
+data/changes.jsonl
+data/external/
 
 # =========================
 # Evaluation outputs
 # =========================
 eval/results/*
 !eval/results/.gitkeep
+# Generated replay windows, dataset indexes and trained policies
+eval/harness/scenarios/
+eval/harness/scenarios_procedural/
+eval/datasets/synthetic_incidents.jsonl
+eval/datasets/procedural_incidents.jsonl
+eval/harness/*.pt
+eval/harness/*.pth
 
 # =========================
 # Local notes / scratch files
@@ -68,6 +77,13 @@ PROGRESS.md
 IMPROVEMENT_ROADMAP.md
 DEEPSEEK_MIGRATION.md
 notes/
+Person_CV/
+photo/
+CLAUDE.md
+pelican-bike.html
+scripts/extract_cv.py
+scripts/generate_integration_doc.py
+docs/*.docx
 .tmp*
 
 # Optional: if you later generate temp reports locally

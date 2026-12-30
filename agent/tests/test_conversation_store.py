@@ -255,6 +255,9 @@ def test_migrate_legacy_messages_table() -> None:
             assert conversation["messages"][0]["events"] == []
             assert conversation["messages"][0]["feedback"] is None
             assert conversation["pinned"] == 0
+            assert conversation["owner_id"] is None
+            assert store.list_conversations(owner_id="alice") == []
+            assert store.get_conversation("legacy", owner_id="alice") is None
 
             store.add_message(
                 "legacy",
@@ -286,7 +289,8 @@ def test_migrate_legacy_messages_table() -> None:
         assert "events_json" in columns
         assert "feedback" in columns
         assert "pinned" in conversation_columns
-        assert version == 4
+        assert "owner_id" in conversation_columns
+        assert version == 5
 
 
 def test_migration_preserves_newer_user_version() -> None:
@@ -316,7 +320,120 @@ def test_migration_preserves_newer_user_version() -> None:
         assert "events_json" in columns
         assert "feedback" in columns
         assert "pinned" in conversation_columns
+        assert "owner_id" in conversation_columns
         assert version == 7
+
+
+def test_owner_scoped_conversations() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        store = _new_store(tmp)
+        try:
+            store.create_with_first_message(
+                "alice-conv", "Alice", "private", owner_id="alice"
+            )
+            store.create_with_first_message(
+                "bob-conv", "Bob", "private", owner_id="bob"
+            )
+            store.create_with_first_message("local-conv", "Local", "private")
+
+            assert [c["id"] for c in store.list_conversations(owner_id="alice")] == [
+                "alice-conv"
+            ]
+            assert store.get_conversation("bob-conv", owner_id="alice") is None
+            assert not store.conversation_exists("bob-conv", owner_id="alice")
+            assert store.get_conversation("local-conv", owner_id="alice") is None
+            assert [c["id"] for c in store.list_conversations()] == ["local-conv"]
+
+            try:
+                store.add_message(
+                    "bob-conv", "user", "cross-tenant", owner_id="alice"
+                )
+            except ValueError as exc:
+                assert "无访问权限" in str(exc)
+            else:
+                raise AssertionError("cross-tenant message write should fail")
+        finally:
+            store.close()
+
+
+def test_owner_scoped_writes_and_persistence() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        store = _new_store(tmp)
+        try:
+            store.create_with_first_message("c1", "Private", "question", owner_id="alice")
+            store.add_message("c1", "assistant", "answer", owner_id="alice")
+            before = store.get_conversation("c1", owner_id="alice")
+            message_id = before["messages"][1]["id"]
+            for other_owner in (None, "bob", "' OR 1=1 --"):
+                assert store.get_conversation("c1", owner_id=other_owner) is None
+                assert not store.conversation_exists("c1", owner_id=other_owner)
+                assert store.list_conversations(owner_id=other_owner) == []
+                assert store.list_conversations("Private", owner_id=other_owner) == []
+                store.update_title("c1", "changed", owner_id=other_owner)
+                assert not store.set_conversation_pinned("c1", True, owner_id=other_owner)
+                assert not store.set_message_feedback(message_id, "down", owner_id=other_owner)
+                assert not store.delete_conversation("c1", owner_id=other_owner)
+                try:
+                    store.add_message("c1", "user", "changed", owner_id=other_owner)
+                except ValueError:
+                    pass
+                else:
+                    raise AssertionError("cross-owner message write succeeded")
+                assert store.get_conversation("c1", owner_id="alice") == before
+
+            store.update_title("c1", "Renamed", owner_id="alice")
+            assert store.set_conversation_pinned("c1", True, owner_id="alice")
+            assert store.set_message_feedback(message_id, "up", owner_id="alice")
+            assert store.list_conversations("Renamed", owner_id="alice")[0]["id"] == "c1"
+        finally:
+            store.close()
+
+        reopened = _new_store(tmp)
+        try:
+            row = reopened.get_conversation("c1", owner_id="alice")
+            assert row["owner_id"] == "alice"
+            assert row["pinned"] == 1
+            assert row["messages"][1]["feedback"] == "up"
+            assert reopened.get_conversation("c1", owner_id="bob") is None
+            assert reopened.delete_conversation("c1", owner_id="alice")
+            assert reopened.get_conversation("c1", owner_id="alice") is None
+        finally:
+            reopened.close()
+
+
+def test_migrate_v4_owner_and_preserve_local_data() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = str(Path(tmp) / "conversations.db")
+        _create_legacy_db(db_path, user_version=4)
+        # Match the previous real schema, including persisted UI metadata.
+        conn = sqlite3.connect(db_path)
+        try:
+            conn.execute("ALTER TABLE conversations ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
+            conn.execute("ALTER TABLE messages ADD COLUMN events_json TEXT")
+            conn.execute("ALTER TABLE messages ADD COLUMN feedback TEXT")
+            conn.execute("UPDATE conversations SET pinned = 1")
+            conn.execute("UPDATE messages SET feedback = 'up', events_json = '[]'")
+            conn.commit()
+        finally:
+            conn.close()
+
+        store = _new_store(tmp)
+        try:
+            legacy = store.get_conversation("legacy")
+            assert legacy["pinned"] == 1
+            assert legacy["owner_id"] is None
+            assert legacy["messages"][0]["feedback"] == "up"
+            assert legacy["messages"][0]["content"] == "旧问题"
+            assert store.get_conversation("legacy", owner_id="alice") is None
+            store.create_conversation("api-owned", owner_id="alice")
+        finally:
+            store.close()
+        reopened = _new_store(tmp)
+        try:
+            assert reopened.get_conversation("legacy")["messages"] == legacy["messages"]
+            assert reopened.get_conversation("api-owned", owner_id="alice") is not None
+        finally:
+            reopened.close()
 
 
 def test_list_conversations_search() -> None:
@@ -519,6 +636,9 @@ def main() -> None:
         test_events_json_round_trip,
         test_migrate_legacy_messages_table,
         test_migration_preserves_newer_user_version,
+        test_owner_scoped_conversations,
+        test_owner_scoped_writes_and_persistence,
+        test_migrate_v4_owner_and_preserve_local_data,
         test_list_conversations_search,
         test_delete_conversation_without_checkpoint_tables,
         test_delete_conversation_cleans_checkpoints,

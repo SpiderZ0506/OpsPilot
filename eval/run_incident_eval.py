@@ -47,12 +47,12 @@ def load_cases(path: Path) -> list[IncidentCase]:
 
 def filter_cases(
     cases: list[IncidentCase],
-    incident: str,
+    incident: str | None,
     tags: list[str] | None,
     case_ids: list[str] | None,
     limit: int | None,
 ) -> list[IncidentCase]:
-    selected = [case for case in cases if case.incident_id == incident]
+    selected = [case for case in cases if incident is None or case.incident_id == incident]
     if tags:
         tag_set = set(tags)
         selected = [case for case in selected if tag_set & set(case.tags)]
@@ -125,25 +125,34 @@ def write_report(
         f"- 根因准确率 / 故障类型准确率：{aggregates['root_cause_accuracy']:.1%} / "
         f"{aggregates['fault_type_accuracy']:.1%}",
         f"- 证据覆盖率：{aggregates['evidence_coverage']:.1%}",
+        f"- 证据归因覆盖率：{aggregates['attributed_evidence_coverage']:.1%}",
+        f"- 事故闭环覆盖 / 通过率：{aggregates['closure_coverage']:.1%} / "
+        f"{aggregates['closure_pass_rate']:.1%}",
         f"- 工具召回 / 精确率：{aggregates['tool_recall']:.1%} / "
         f"{aggregates['tool_precision']:.1%}",
+        f"- 工具参数准确率：{aggregates['tool_arg_accuracy']:.1%}",
+        f"- 重复 / 失败工具调用：{aggregates['trajectory_duplicate_call_count']} / "
+        f"{aggregates['trajectory_failed_call_count']}",
         f"- 延迟 p50 / p95：{aggregates['latency_p50_ms']:.0f} ms / "
         f"{aggregates['latency_p95_ms']:.0f} ms",
         f"- 输入 / 输出 tokens：{aggregates['input_tokens']} / "
         f"{aggregates['output_tokens']}",
         f"- 异常：{aggregates['errors']}",
         "",
-        "| case | 根因 | 故障类型 | 证据 | 工具召回 | 通过 | 延迟(ms) | tokens(in/out) |",
-        "|---|---|---|---|---|---|---|---|",
+        "| case | 根因 | 故障类型 | 证据 | 归因 | 闭环 | 工具召回 | 参数 | 通过 | 延迟(ms) | tokens(in/out) |",
+        "|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for result in results:
         lines.append(
-            "| {case} | {root} | {fault} | {evidence:.0%} | {recall:.0%} | {passed} | {lat} | {itok}/{otok} |".format(
+            "| {case} | {root} | {fault} | {evidence:.0%} | {attribution:.0%} | {closure:.0%} | {recall:.0%} | {args:.0%} | {passed} | {lat} | {itok}/{otok} |".format(
                 case=result.case_id,
                 root="✅" if result.root_cause_hit else "❌",
                 fault="✅" if result.fault_type_hit else "❌",
                 evidence=result.evidence_coverage,
+                attribution=result.attributed_evidence_coverage,
+                closure=result.closure_coverage,
                 recall=result.tool_recall,
+                args=result.tool_arg_accuracy,
                 passed="✅" if result.passed else "❌",
                 lat=f"{result.latency_ms:.0f}",
                 itok=result.input_tokens,
@@ -158,11 +167,31 @@ def write_report(
                 f"### {case.id}",
                 "",
                 f"- 问题：{case.query}",
+                f"- Trace ID：`{result.trace_id or 'n/a'}`",
                 f"- 期望根因：`{case.root_cause_service}`；故障类型：`{case.fault_type}`",
                 f"- 工具调用：{', '.join(call.name for call in result.tool_calls) or '（无）'}",
                 f"- 证据命中：{json.dumps(result.evidence_hits, ensure_ascii=False)}",
+                f"- 证据归因：{json.dumps(result.evidence_attribution, ensure_ascii=False)}",
+                f"- 闭环检查：{json.dumps(result.closure_checks, ensure_ascii=False)}",
+                f"- 轨迹指标：{json.dumps({key: value for key, value in result.trajectory.items() if key != 'trajectory_steps'}, ensure_ascii=False)}",
+                "- 逐步工具轨迹：",
             ]
         )
+        if result.trajectory.get("trajectory_steps"):
+            lines.extend([
+                "",
+                "| # | 工具 | 参数 | 状态 | 结果字符数 | call_id |",
+                "|---:|---|---|---|---:|---|",
+            ])
+            for step in result.trajectory["trajectory_steps"]:
+                lines.append(
+                    "| {index} | `{tool}` | `{args}` | {status} | {chars} | `{call_id}` |".format(
+                        index=step["index"], tool=step["tool"],
+                        args=json.dumps(step["args"], ensure_ascii=False),
+                        status=step["status"], chars=step["result_chars"],
+                        call_id=step.get("call_id") or "",
+                    )
+                )
         if result.error:
             lines.append(f"- 异常：`{result.error.splitlines()[0]}`")
         lines.extend(["", "```text", _truncate(result.answer), "```", ""])
@@ -181,16 +210,13 @@ def main() -> int:
     all_cases = load_cases(dataset)
     incidents = sorted({case.incident_id for case in all_cases})
     incident = args.incident
-    if not incident:
-        if args.dry_run and len(incidents) == 1:
-            incident = incidents[0]
-        else:
-            print(
-                "[incident] 请用 --incident 指定录制窗口；可选："
-                + ", ".join(incidents),
-                file=sys.stderr,
-            )
-            return 2
+    if not incident and not args.dry_run:
+        print(
+            "[incident] 请用 --incident 指定录制窗口；可选："
+            + ", ".join(incidents),
+            file=sys.stderr,
+        )
+        return 2
 
     cases = filter_cases(
         all_cases,
@@ -200,12 +226,12 @@ def main() -> int:
         limit=args.limit,
     )
     if not cases:
-        print(f"[incident] {incident} 没有匹配的用例", file=sys.stderr)
+        print(f"[incident] {incident or 'all'} 没有匹配的用例", file=sys.stderr)
         return 2
 
     if args.dry_run:
         print(f"[incident] dataset={dataset}")
-        print(f"[incident] incident={incident} cases={len(cases)}")
+        print(f"[incident] incident={incident or 'all'} cases={len(cases)}")
         for case in cases:
             print(
                 f"  {case.id}: {case.query} "

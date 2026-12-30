@@ -12,6 +12,7 @@ from eval.metrics.slots import (
     slot_metrics,
 )
 from eval.metrics.tools import tool_metrics
+from eval.metrics.trajectory import trajectory_metrics
 from eval.schemas import CaseResult, EvalCase
 
 __all__ = [
@@ -20,6 +21,7 @@ __all__ = [
     "infer_intent_from_tools",
     "keyword_metrics",
     "tool_metrics",
+    "trajectory_metrics",
     "slot_metrics",
     "action_metrics",
     "router_metrics",
@@ -30,6 +32,11 @@ __all__ = [
 def evaluate_case(case: EvalCase, result: CaseResult, judge: bool = False) -> dict:
     """计算单条用例的全部指标。"""
     tool_m = tool_metrics(case.expected_tools, case.required_tool_args, result.tool_calls)
+    trajectory_m = trajectory_metrics(
+        case.expected_tools,
+        case.required_tool_args,
+        result.tool_calls,
+    )
     answer_m = keyword_metrics(
         result.answer,
         case.must_include,
@@ -61,6 +68,10 @@ def evaluate_case(case: EvalCase, result: CaseResult, judge: bool = False) -> di
 
     metrics = {
         **tool_m,
+        "trajectory": trajectory_m,
+        "trajectory_call_count": trajectory_m["call_count"],
+        "trajectory_duplicate_call_count": trajectory_m["duplicate_call_count"],
+        "trajectory_failed_call_count": trajectory_m["failed_call_count"],
         **answer_m,
         **router_m,
         **failure_m,
